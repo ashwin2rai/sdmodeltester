@@ -1,7 +1,7 @@
 # sdmodeltester
 
 A small harness for testing **Stable Diffusion 1.5 and SDXL** single-file `.safetensors`
-checkpoints — and **Z-Image Turbo** (BF16 or FP8 transformer files) — from a minimal browser UI. The real runtime is a Google Colab notebook on an
+checkpoints — and **Z-Image Turbo / base** (BF16 or FP8 transformer files) — from a minimal browser UI. The real runtime is a Google Colab notebook on an
 NVIDIA L4: the checkpoint is loaded once, kept resident on the GPU, and driven repeatedly
 (text-to-image and image-to-image) through Colab's built-in kernel proxy.
 
@@ -96,6 +96,14 @@ rejected — `doctor --model-family zimage --model <file>` checks a file before 
 ```bash
 python -m src.cli serve --model-family zimage --model models/z_image_turbo_fp8_e4m3fn.safetensors
 ```
+
+### Z-Image base (`--model-family zimage-base`)
+
+The undistilled Z-Image (Apache 2.0), e.g. Comfy-Org's `z_image_bf16.safetensors` (11.5 GiB).
+Same file formats and checks as Turbo; its text encoder, VAE and scheduler (flow shift 6) come
+from `Tongyi-MAI/Z-Image` (~7.7 GiB on first load). Real CFG, so negative prompts work, at about
+twice the compute per step. Defaults: 1024², 28 steps, CFG 4, img2img strength 0.45 (the same
+starting noise as Turbo's 0.6).
 
 ## Run on Colab (L4)
 

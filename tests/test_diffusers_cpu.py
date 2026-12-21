@@ -12,6 +12,8 @@ cover (single-file loading, CUDA, fp16, speed, image quality) is left to Phase 8
 """
 
 import functools
+import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -700,6 +702,43 @@ def load_zimage(zimage_files):
 @pytest.fixture(params=list(ZIMAGE_FILES))
 def zimage(request, load_zimage):
     return load_zimage(request.param)
+
+
+@pytest.fixture(scope="module")
+def zimage_base(zimage_files):
+    """zimage-base family on the tiny model, with components whose scheduler has shift 6."""
+    components = zimage_files / "components_base"
+    shutil.copytree(zimage_files / "components", components)
+    config_path = components / "scheduler" / "scheduler_config.json"
+    config = json.loads(config_path.read_text())
+    config_path.write_text(json.dumps({**config, "shift": 6.0}))
+    backend = make_backend(
+        "zimage-base", zimage_files / "z_bf16.safetensors", dtype=None,
+        zimage_components=str(components),
+    )  # fmt: skip
+    backend.load()
+    backend.warmup()
+    return backend
+
+
+def test_zimage_base_uses_its_own_scheduler_and_cfg(zimage_base, tmp_path):
+    assert zimage_base.base_scheduler_config.shift == 6.0
+    paths = {}
+    for negative in ("", "blurry"):
+        req = zimage_request(guidance_scale=4.0, negative_prompt=negative)
+        job = resolve_job(req, family="zimage-base")
+        paths[negative] = zimage_base.generate(job, tmp_path).output_paths[0]
+    assert zimage_base.txt2img.scheduler.config.shift == 6.0
+    with Image.open(paths[""]) as x, Image.open(paths["blurry"]) as y:
+        assert x.tobytes() != y.tobytes()  # CFG on: the negative prompt changes the image
+
+
+def test_zimage_base_img2img(zimage_base, tmp_path):
+    src = tmp_path / "in.png"
+    Image.new("RGB", (SIZE, SIZE), "red").save(src)
+    req = zimage_request(guidance_scale=4.0, input_image=src, strength=0.6)
+    result = zimage_base.generate(resolve_job(req, family="zimage-base"), tmp_path)
+    assert len(result.output_paths) == 1
 
 
 def zimage_request(**overrides):

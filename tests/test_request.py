@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from src.backend import (
     MAX_SEED,
     SAMPLER_IDS,
     SAMPLER_SCHEDULERS,
+    DiffusersBackend,
     ValidationError,
     check_family,
     collision_safe_path,
@@ -35,6 +37,8 @@ def test_family_defaults():
     assert d["sd15"].width == 512 and d["sd15"].guidance_scale == 7.5
     assert d["sdxl"].width == 1024 and d["sdxl"].guidance_scale == 5.0
     assert d["zimage"].steps == 9 and d["zimage"].guidance_scale == 0
+    assert d["zimage-base"].steps == 28 and d["zimage-base"].guidance_scale == 4.0
+    assert d["zimage-base"].strength == 0.45  # shift 6: same start noise as Turbo at 0.6
     for family, defaults in d.items():
         validate_request(
             make_request(
@@ -54,6 +58,7 @@ def test_check_family():
     assert check_family("sd15") == "sd15"
     assert check_family("sdxl") == "sdxl"
     assert check_family("zimage") == "zimage"
+    assert check_family("zimage-base") == "zimage-base"
     for bad in ("auto", "SDXL", "sd21", ""):
         with pytest.raises(ValidationError):
             check_family(bad)
@@ -173,6 +178,25 @@ def test_every_sampler_has_an_explicit_scheduler_mapping():
 # ---------------------------------------------------------------------------
 # Z-Image family
 # ---------------------------------------------------------------------------
+
+
+def test_zimage_families_share_rules_but_not_components():
+    turbo, base = FAMILIES["zimage"], FAMILIES["zimage-base"]
+    assert turbo.arch == base.arch == "zimage"
+    assert (turbo.components, base.components) == ("Tongyi-MAI/Z-Image-Turbo", "Tongyi-MAI/Z-Image")
+    for field in ("samplers", "dtype", "dimension_multiple", "prompt_weights", "denoiser"):
+        assert getattr(turbo, field) == getattr(base, field)
+    # Constructing a backend imports no torch and picks the family's own components.
+    assert DiffusersBackend("zimage-base", "x.safetensors").zimage_components == base.components
+    override = DiffusersBackend("zimage", "x.safetensors", zimage_components="/c")
+    assert override.zimage_components == "/c"
+
+
+def test_zimage_base_negative_prompt_is_used_with_cfg():
+    req = zimage_request(steps=28, guidance_scale=4.0, negative_prompt="blurry")
+    assert resolve_job(req, family="zimage-base").corrections == ()
+    notes = resolve_job(replace(req, guidance_scale=0.0), family="zimage-base").corrections
+    assert notes == ("negative prompt is ignored at CFG 0",)
 
 
 def zimage_request(**overrides):

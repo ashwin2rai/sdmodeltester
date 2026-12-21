@@ -104,9 +104,10 @@ def test_cells_end_to_end(tmp_path, capsys):
             assert response.status == 200
         run(3)  # re-running the cell restarts the server
         assert ns["cu"].port_open(port)
-        ns["MODEL_FAMILY"] = "zimage"
-        run(3)  # zimage adds a note about its background download
-        assert "server.log" in outputs.pop()
+        for family in ("zimage", "zimage-base"):
+            ns["MODEL_FAMILY"] = family
+            run(3)  # Z-Image families add a note about their background download
+            assert f"first {family} load" in outputs[-1] and "server.log" in outputs.pop()
     finally:
         if "cu" in ns:
             ns["cu"].stop_server(repo_dir / "server.pid")
@@ -126,8 +127,15 @@ def test_cells_end_to_end(tmp_path, capsys):
     ]
 
 
-@pytest.mark.parametrize("family", ["sd15", "sdxl", "zimage"])
+@pytest.mark.parametrize("family", ["sd15", "sdxl", "zimage", "zimage-base"])
 def test_settings_cell_runs(family):
     ns: dict = {}
     exec(CELLS[0].replace('MODEL_FAMILY = "sdxl"', f'MODEL_FAMILY = "{family}"'), ns)
     assert ns["MODEL_FAMILY"] == family
+
+
+def test_family_dropdown_lists_every_family():
+    from src.backend import MODEL_FAMILIES
+
+    line = next(x for x in CELLS[0].splitlines() if x.startswith("MODEL_FAMILY ="))
+    assert json.loads(line.split("# @param", 1)[1]) == list(MODEL_FAMILIES)

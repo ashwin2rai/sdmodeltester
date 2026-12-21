@@ -32,7 +32,7 @@ from src.zimage_weights import (
 # Application constants
 # ---------------------------------------------------------------------------
 
-ModelFamily = Literal["sd15", "sdxl", "zimage"]
+ModelFamily = Literal["sd15", "sdxl", "zimage", "zimage-base"]
 MODEL_FAMILIES: tuple[str, ...] = get_args(ModelFamily)
 
 Mode = Literal["txt2img", "img2img"]
@@ -101,6 +101,10 @@ class FamilySpec:
 
     defaults: FamilyDefaults  # served as-is by /api/config
     samplers: tuple[str, ...]
+    arch: Literal["sd15", "sdxl", "zimage"] = "sd15"  # which Diffusers pipelines load it
+    # Z-Image: the Hub repo (or local Diffusers folder) for the text encoder, VAE, scheduler
+    # and transformer config; the single file holds only the transformer.
+    components: str | None = None
     dtype: str = "float16"
     dimension_multiple: int = DIMENSION_MULTIPLE
     # False: the text encoder has no (text:1.2) syntax, so weights are stripped at enqueue
@@ -112,24 +116,41 @@ class FamilySpec:
     continuous_strength: bool = False
 
 
+# Z-Image (Turbo and base): VAE factor 8 x patch 2 (the pipeline silently floors any other
+# size); Qwen3 LLM text encoder (no weight syntax); BF16 (FP16 overflows); flow matching.
+_ZIMAGE = dict(
+    arch="zimage",
+    dtype="bfloat16",
+    dimension_multiple=16,
+    prompt_weights=False,
+    denoiser="transformer",
+    continuous_strength=True,
+)
+
 FAMILIES: dict[str, FamilySpec] = {
     "sd15": FamilySpec(
         FamilyDefaults(512, 512, 25, 7.5, "dpmpp_2m_sde_karras", -1, 1, 0.6), _SD_SAMPLERS
     ),
     "sdxl": FamilySpec(
-        FamilyDefaults(1024, 1024, 25, 5.0, "dpmpp_2m_sde_karras", -1, 1, 0.6), _SD_SAMPLERS
+        FamilyDefaults(1024, 1024, 25, 5.0, "dpmpp_2m_sde_karras", -1, 1, 0.6),
+        _SD_SAMPLERS,
+        arch="sdxl",
     ),
     # Turbo: 9 steps = 8 transformer passes; distilled, so guidance off (0 = no CFG pass).
-    # Sizes: VAE factor 8 x patch 2 (the pipeline silently floors anything else); Qwen3 LLM
-    # text encoder; BF16 (FP16 overflows).
     "zimage": FamilySpec(
         FamilyDefaults(1024, 1024, 9, 0.0, "flow_euler", -1, 1, 0.6),
         ("flow_euler",),
-        dtype="bfloat16",
-        dimension_multiple=16,
-        prompt_weights=False,
-        denoiser="transformer",
-        continuous_strength=True,
+        components="Tongyi-MAI/Z-Image-Turbo",
+        **_ZIMAGE,
+    ),
+    # Base: the undistilled model; real CFG (model card: 28-50 steps, guidance 3-5, negative
+    # prompts work). Same transformer layout as Turbo, but its scheduler uses shift 6 (not 3),
+    # so strength 0.45 starts at Turbo's default noise level (83% vs 82% at 0.6).
+    "zimage-base": FamilySpec(
+        FamilyDefaults(1024, 1024, 28, 4.0, "flow_euler", -1, 1, 0.45),
+        ("flow_euler",),
+        components="Tongyi-MAI/Z-Image",
+        **_ZIMAGE,
     ),
 }
 
@@ -722,10 +743,6 @@ OPTIMIZATION_PROFILES: tuple[str, ...] = ("baseline", "compile", "compile-max")
 DEFAULT_OPTIMIZATION = "baseline"  # until Phase 8 L4 benchmarks pick a winner
 WARMUP_STEPS = 3
 
-# Z-Image single files hold only the transformer; text encoder (Qwen3-4B), VAE, tokenizer,
-# scheduler and configs come from the official Diffusers repo (~7.7 GiB, cached by the Hub).
-ZIMAGE_COMPONENTS = "Tongyi-MAI/Z-Image-Turbo"
-
 
 def configure_cuda_allocator() -> None:
     """Set the allocator config; only effective if called before torch is imported."""
@@ -745,8 +762,8 @@ class DiffusersBackend(_BatchedBackend):
 
     ``pipeline_loader`` replaces ``from_single_file`` (tests inject tiny random
     pipelines); ``device``/``dtype`` default to the Colab L4 fast path (dtype per family).
-    ``zimage_components`` is where Z-Image's other components come from (a Hub repo id
-    or a local Diffusers folder).
+    ``zimage_components`` overrides where Z-Image's other components come from (a Hub repo
+    id or a local Diffusers folder; default: the family's ``components``).
     """
 
     def __init__(
@@ -761,7 +778,7 @@ class DiffusersBackend(_BatchedBackend):
         warmup_size: tuple[int, int] | None = None,
         log: Callable[[str], None] | None = None,
         pipeline_loader: Callable[[], Any] | None = None,
-        zimage_components: str = ZIMAGE_COMPONENTS,
+        zimage_components: str | None = None,
     ) -> None:
         if optimization not in OPTIMIZATION_PROFILES:
             raise ValueError(f"optimization must be one of {', '.join(OPTIMIZATION_PROFILES)}")
@@ -771,7 +788,7 @@ class DiffusersBackend(_BatchedBackend):
         self.device = device
         self.spec = FAMILIES[self.family]
         self.dtype_name = dtype or self.spec.dtype
-        self.zimage_components = zimage_components
+        self.zimage_components = zimage_components or self.spec.components
         self.optimization = optimization
         self.active_optimization = "baseline"
         self.warmup_steps = warmup_steps
@@ -815,14 +832,14 @@ class DiffusersBackend(_BatchedBackend):
         if not self.model_path.is_file():
             raise FileNotFoundError(f"checkpoint not found: {self.model_path}")
         dtype = getattr(torch, self.dtype_name)
-        if self.family == "sd15":
+        if self.spec.arch == "sd15":
             pipe = diffusers.StableDiffusionPipeline.from_single_file(
                 str(self.model_path),
                 dtype=dtype,
                 safety_checker=None,
                 requires_safety_checker=False,
             )
-        elif self.family == "sdxl":
+        elif self.spec.arch == "sdxl":
             pipe = diffusers.StableDiffusionXLPipeline.from_single_file(
                 str(self.model_path), dtype=dtype, add_watermarker=False
             )
@@ -864,11 +881,11 @@ class DiffusersBackend(_BatchedBackend):
         """
         import diffusers
 
-        if self.family == "sd15":
+        if self.spec.arch == "sd15":
             return diffusers.StableDiffusionImg2ImgPipeline.from_pipe(
                 pipe, safety_checker=None, requires_safety_checker=False, dtype=pipe.dtype
             )
-        if self.family == "zimage":
+        if self.spec.arch == "zimage":
             return diffusers.ZImageImg2ImgPipeline(**pipe.components)
         img2img = diffusers.StableDiffusionXLImg2ImgPipeline.from_pipe(pipe, dtype=pipe.dtype)
         img2img.watermark = None  # SPEC §4: never watermark
@@ -997,7 +1014,7 @@ class DiffusersBackend(_BatchedBackend):
         if self.spec.prompt_weights:
             # SD/SDXL pipelines only use negatives with CFG (guidance_scale > 1).
             cfg = req.guidance_scale > 1
-            embeds = encode_prompt_batch(pipe, self.family, prompts, negatives if cfg else None)
+            embeds = encode_prompt_batch(pipe, self.spec.arch, prompts, negatives if cfg else None)
         else:  # e.g. Z-Image: Qwen3 chat-template encoding stays in the pipeline
             embeds = {"prompt": prompts, "negative_prompt": negatives}
         # One generator per image: an image depends only on its own seed (SPEC §7).

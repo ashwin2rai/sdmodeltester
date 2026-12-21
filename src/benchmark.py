@@ -29,7 +29,7 @@ from src.backend import (
 )
 
 # "first run at a new resolution"
-ALT_SIZES = {"sd15": (768, 512), "sdxl": (896, 1152), "zimage": (896, 1152)}
+ALT_SIZES = {"sd15": (768, 512), "sdxl": (896, 1152), "zimage": (896, 1152)}  # by arch
 MIN_SPEEDUP = 0.05  # a compiled profile must beat baseline by this much to be recommended
 BLACK_THRESHOLD = 8  # max channel value at or below this => "black image" (fp16 VAE NaNs)
 
@@ -116,7 +116,7 @@ def benchmark_profile(
     for n in (5, 10):
         timed(f"batch_{n}", lambda n=n: runner.run(seed=100, num_images=n))
     peak = _memory(backend)
-    alt_w, alt_h = alt_size or ALT_SIZES[family]
+    alt_w, alt_h = alt_size or ALT_SIZES[FAMILIES[family].arch]
     for which in ("first", "second"):
         timed(f"new_size_{which}", lambda: runner.run(width=alt_w, height=alt_h))
     strength = FAMILIES[family].defaults.strength
@@ -182,7 +182,7 @@ def functional_checks(
     """Run the functional matrix on a *loaded* backend; failures are recorded, not raised."""
     r = Runner(backend, family, output_dir, steps, size)
     d = FAMILIES[family].defaults
-    alt_w, alt_h = alt_size or ALT_SIZES[family]
+    alt_w, alt_h = alt_size or ALT_SIZES[FAMILIES[family].arch]
     first: list[Path] = []
 
     def sized(result: GenerationResult, w: int, h: int) -> bool:

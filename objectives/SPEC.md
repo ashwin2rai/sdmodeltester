@@ -6,7 +6,7 @@ development are folded in and marked **(owner)**. Progress and learnings: `statu
 ## 1. Purpose
 
 A deliberately small harness for testing **SD 1.5 and SDXL single-file `.safetensors`
-checkpoints** — and **Z-Image Turbo** transformer files (BF16 or plain FP8) — on a **Google
+checkpoints** — and **Z-Image Turbo / base** transformer files (BF16 or plain FP8) — on a **Google
 Colab NVIDIA L4**. One checkpoint is loaded once, kept resident on
 the GPU, and driven from a minimal browser UI exposed through Colab's built-in kernel proxy.
 The backend exists to enable that loop, not as a general inference service.
@@ -18,7 +18,7 @@ Inspired by `videomodeltests` (https://github.com/ashwin2rai/videomodeltests) bu
 ## 2. Scope
 
 **In V1:** one `.safetensors` checkpoint per session with an explicit family (`sd15` | `sdxl` |
-`zimage`, §4a);
+`zimage` | `zimage-base`, §4a–4b);
 txt2img and img2img; real Diffusers backend + mock backend; CLI (`doctor`, `generate`, `serve`,
 `benchmark`); one GPU worker queue; batching (1–10 images) with OOM fallback; six SD samplers (+ flow-match Euler for Z-Image);
 `(text:1.2)` weights; one-level `{a | b}` alternatives; negative prompts; seed −1 / sequential
@@ -102,6 +102,20 @@ argument, which defaults to float32 — img2img is always built with the pipelin
 - Defaults: 1024×1024, **9 steps** (= 8 transformer passes), **CFG 0** (distilled; CFG > 0
   runs a negative pass), `flow_euler`, strength 0.60. Sizes are multiples of **16**.
 - L4 estimate (unverified): BF16 ≈ 19.3 GiB resident, FP8 ≈ 13.5 GiB, ~1 s/step at 1024².
+
+## 4b. Z-Image base (`zimage-base`, owner 2026-12-21)
+
+- The undistilled Z-Image (Apache 2.0). Everything in §4a applies (same 453-tensor ComfyUI
+  layout, checked against the headers of Comfy-Org's `z_image_bf16.safetensors` and
+  `z_image_turbo_bf16.safetensors`; same loader, weight formats, img2img, continuous strength).
+- Components come from `Tongyi-MAI/Z-Image`: its text encoder and VAE are byte-identical to
+  Turbo's, but its **scheduler uses shift 6** (Turbo 3), so they are not shared (the Hub caches
+  per repo: ~7.7 GiB again on first load).
+- Real CFG: `ZImagePipeline` runs a negative pass whenever guidance > 0 (`pos + g·(pos − neg)`),
+  so negative prompts work, at ~2× the compute and activation memory per step.
+- Defaults (model card: 28–50 steps, guidance 3–5): 1024², **28 steps**, **CFG 4**, `flow_euler`,
+  **strength 0.45** (shift 6 starts at `6s/(1+5s)` noise: 0.45 → 83%, Turbo's 0.60 → 82%).
+- Shared rules live in `FamilySpec` (`arch="zimage"`, `components`), not in name checks.
 
 
 ## 5. Samplers

@@ -376,7 +376,8 @@ def collect_diagnostics(
         checks.append(Check("PYTORCH_ALLOC_CONF", os.environ.get("PYTORCH_ALLOC_CONF", "(unset)")))
     if family is not None:
         checks.append(Check("model family", family, "ok"))
-    if family == "zimage" and not mock:
+    zimage = family is not None and FAMILIES[family].arch == "zimage"
+    if zimage and not mock:
         checks.append(
             _probe("Z-Image pipeline", lambda: importlib.import_module("diffusers").ZImagePipeline,
                    "fail", "needs diffusers >= 0.36")
@@ -388,7 +389,7 @@ def collect_diagnostics(
         checks.append(
             Check("checkpoint exists", f"{exists} ({model})", "ok" if ok else "fail", hint)
         )
-        if ok and family == "zimage":
+        if ok and zimage:
             checks.append(_zimage_weights(model))
     return checks
 

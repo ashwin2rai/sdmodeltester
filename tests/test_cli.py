@@ -293,11 +293,12 @@ def test_doctor_checkpoint_checks(gpu_env, tmp_path):
     assert code == 1 and any(".safetensors" in line for line in out)
 
 
-def test_doctor_zimage_checks(gpu_env, tmp_path, monkeypatch):
+@pytest.mark.parametrize("family", ["zimage", "zimage-base"])
+def test_doctor_zimage_checks(gpu_env, tmp_path, monkeypatch, family):
     gpu_env()
     monkeypatch.setitem(sys.modules, "diffusers", SimpleNamespace(ZImagePipeline=object))
     fp8 = write_safetensors(tmp_path / "z.safetensors", {ZKEY: "F8_E4M3"})
-    checks = by_name(cli.collect_diagnostics(mock=False, model=fp8, family="zimage"))
+    checks = by_name(cli.collect_diagnostics(mock=False, model=fp8, family=family))
     assert checks["Z-Image pipeline"].status == "ok"
     assert checks["Z-Image weights"].value == "float8_e4m3fn storage, bfloat16 compute"
     assert not [c for c in checks.values() if c.status == "fail"]
@@ -305,11 +306,11 @@ def test_doctor_zimage_checks(gpu_env, tmp_path, monkeypatch):
     scaled = write_safetensors(
         tmp_path / "s.safetensors", {ZKEY: "F8_E4M3", "w._weight_scale": "F32"}
     )
-    checks = by_name(cli.collect_diagnostics(mock=False, model=scaled, family="zimage"))
+    checks = by_name(cli.collect_diagnostics(mock=False, model=scaled, family=family))
     assert checks["Z-Image weights"].status == "fail"
 
     monkeypatch.setitem(sys.modules, "diffusers", SimpleNamespace())  # too old: no Z-Image
-    checks = by_name(cli.collect_diagnostics(mock=False, family="zimage"))
+    checks = by_name(cli.collect_diagnostics(mock=False, family=family))
     assert checks["Z-Image pipeline"].status == "fail"
     assert "Z-Image weights" not in by_name(cli.collect_diagnostics(mock=True, model=fp8))
 

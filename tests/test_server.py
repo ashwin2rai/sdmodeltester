@@ -200,6 +200,14 @@ def test_zimage_config_and_family_rules(tmp_path):
         state.stop()
 
 
+def test_zimage_base_config(tmp_path):
+    state = ServerState(MockBackend("zimage-base"), tmp_path / "in", tmp_path / "out", echo=False)
+    config = create_app(state).test_client().get("/api/config").get_json()
+    assert config["model_family"] == "zimage-base"
+    assert config["samplers"] == [{"id": "flow_euler", "label": "Flow Euler"}]
+    assert config["defaults"]["steps"] == 28 and config["defaults"]["guidance_scale"] == 4.0
+
+
 @pytest.mark.parametrize(
     ("body", "fragment"),
     [

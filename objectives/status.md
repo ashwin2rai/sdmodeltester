@@ -40,6 +40,7 @@ where we are, and what we learned.
 | Z-Image Turbo family (`zimage`, SPEC §4a): BF16 + plain FP8 transformer files, tiny-model CPU tests through the real single-file loader | done locally — awaiting owner review; needs Colab |
 | Fix: img2img `from_pipe` upcast SD/SDXL to FP32 (SPEC §4) | done — re-measure SD/SDXL speed/VRAM on Colab |
 | Z-Image continuous img2img strength (SPEC §4a) for light image guidance at 4–5 steps | done locally — awaiting owner review; check strength 0.8–0.95 on Colab |
+| Z-Image base family (`zimage-base`, SPEC §4b): tiny-model CPU tests incl. own shift-6 scheduler + CFG | done locally, incl. notebook dropdown + download note; needs Colab (VRAM with CFG) |
 
 ## Verified against Colab without a GPU (2026-10-04)
 
