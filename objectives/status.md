@@ -4,7 +4,7 @@ Persistent memory for development sessions — read first when resuming, update 
 What the repo must do (incl. all owner decisions) is in `SPEC.md`; this file is how we work,
 where we are, and what we learned.
 
-**Last updated:** 2026-11-12
+**Last updated:** 2026-12-21
 
 ## Working agreement (owner)
 
@@ -80,7 +80,22 @@ where we are, and what we learned.
   `pip-freeze.gpu.txt` still says 0.40.0 / 5.18.0) alongside torchao 0.10.0. diffusers 0.41.0
   imports `torchao.quantization.FqnToConfig` (newer torchao only) whenever torchao is present,
   so `doctor` failed on the Z-Image pipeline import. Fix: `diffusers>=0.36,<0.41` (reproduced
-  and verified on CPU with torchao 0.10.0). Lift the cap once Colab's torchao has `FqnToConfig`.
+  and verified on CPU with torchao 0.10.0). Cap lifted 2026-12-21 (below).
+
+## Colab image refresh (2026-12-21)
+
+- Published `pip-freeze.gpu.txt`: torch 2.14.1+cu130, torchao 0.10.0 (still), diffusers 0.43.0,
+  transformers 5.24.1, accelerate 1.16.0, safetensors 0.8.0, huggingface_hub 1.33.0, Flask 3.1.3,
+  Werkzeug 3.1.9, pillow 13.0.0, numpy 2.4.6. With the old `<0.41` cap, cell 2 would have
+  downgraded diffusers to 0.40.x.
+- diffusers 0.42.0 fixed imports with torchao < 0.15 (#15095: torchao is disabled with a warning);
+  0.42.1 is a security fix (GHSA-4prv-5hj7-c2xr, `from_pretrained` library resolution). Now
+  `diffusers>=0.42.1`. diffusers 0.42 and Pillow 13 dropped Python 3.10 → `requires-python>=3.11`.
+- Verified on CPU in a venv with exactly those pins (Python 3.13): `--dry-run` of both
+  requirement files → "Would make no changes"; Z-Image/SD/SDXL pipeline imports ok; 308 passed;
+  `doctor` fails only on CUDA. Local `uv.lock` now resolves diffusers 0.43.0; all groups 321 passed.
+- diffusers 0.43 deprecates `torch_dtype=` in favour of `dtype=` (removal in 1.0.0); still works.
+- Next: torch 2.15 (CUDA 13.2) is announced for Colab; rerun this check when it lands.
 - `doctor` now reports the innermost exception (diffusers wraps import errors).
 
 ## Still unverified (needs Colab)
