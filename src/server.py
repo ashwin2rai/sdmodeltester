@@ -242,12 +242,15 @@ class ServerState:
                     self.current = None
 
     def _run(self, record: JobRecord) -> None:
-        if self.backend_state == "error":
-            record.status, record.message = "error", "Backend unavailable"
+        with self.lock:
+            failed = self.backend_state == "error"
+            if failed:
+                record.status, record.message = "error", "Backend unavailable"
+            else:
+                record.status, record.message = "running", "Starting…"
+        if failed:
             self.log(f"Job {record.id}: failed — backend unavailable")
             return
-        with self.lock:
-            record.status, record.message = "running", "Starting…"
         settings, *prompts = describe_request(record.job)
         self.log(f"Job {record.id}: {settings}")
         for line in prompts:
@@ -428,6 +431,17 @@ def create_app(state: ServerState) -> Flask:
     app = Flask(__name__, static_folder=None)
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
     family = state.backend.family
+
+    @app.before_request
+    def reject_cross_site():
+        # A page on another site may send a plain form POST (e.g. /api/upload) to a server
+        # running on this machine; browsers mark it with Sec-Fetch-Site. The UI's own calls are
+        # same-origin (also through Colab's proxy); clients without the header are unaffected.
+        if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get(
+            "Sec-Fetch-Site", "same-origin"
+        ) not in ("same-origin", "none"):
+            return _error("cross-site requests are not allowed", 403)
+        return None
 
     @app.get("/")
     def index():

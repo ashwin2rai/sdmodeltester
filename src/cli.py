@@ -39,10 +39,9 @@ from src.backend import (
     ValidationError,
     configure_cuda_allocator,
     describe_request,
-    describe_weight_format,
     resolve_job,
-    zimage_weight_format,
 )
+from src.zimage_weights import describe_weight_format, zimage_weight_format
 
 EXIT_OK, EXIT_FAILURE, EXIT_USAGE = 0, 1, 2
 BENCHMARK_DIR = Path("outputs/benchmark")

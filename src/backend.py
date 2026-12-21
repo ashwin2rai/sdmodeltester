@@ -7,7 +7,6 @@ backend (Phase 3) imports them lazily inside its methods.
 from __future__ import annotations
 
 import gc
-import json
 import math
 import os
 import random
@@ -21,6 +20,13 @@ from typing import Any, Literal, Protocol, TypeVar, get_args
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from src.prompting import PromptSyntaxError, resolve_prompt_pair, strip_weights, validate_template
+from src.zimage_weights import (
+    FP8_DTYPES,
+    SCALED_FP8,
+    dequantize_scaled_fp8,
+    describe_weight_format,
+    zimage_weight_format,
+)
 
 # ---------------------------------------------------------------------------
 # Application constants
@@ -719,77 +725,6 @@ WARMUP_STEPS = 3
 # Z-Image single files hold only the transformer; text encoder (Qwen3-4B), VAE, tokenizer,
 # scheduler and configs come from the official Diffusers repo (~7.7 GiB, cached by the Hub).
 ZIMAGE_COMPONENTS = "Tongyi-MAI/Z-Image-Turbo"
-_ZIMAGE_KEYS = (
-    "layers.0.adaLN_modulation.0.weight",
-    "model.diffusion_model.layers.0.adaLN_modulation.0.weight",
-)
-_FP8_DTYPES = {"F8_E4M3": "float8_e4m3fn", "F8_E5M2": "float8_e5m2"}
-SCALED_FP8 = "scaled_fp8"
-# ComfyUI quantized layers: X.weight (FP8) + X.weight_scale (F32) + X.comfy_quant (U8 JSON
-# config, e.g. {"format": "float8_e4m3fn"}) and optionally X.input_scale (activations only).
-_COMFY_QUANT_EXTRAS = (".comfy_quant", ".input_scale")
-
-
-def read_safetensors_header(path: Path) -> dict[str, Any]:
-    """Tensor name -> {dtype, shape, ...} from a .safetensors header (no tensor data read)."""
-    with open(path, "rb") as f:
-        size = int.from_bytes(f.read(8), "little")
-        if not 2 <= size <= 100 * 2**20:
-            raise ValueError(f"{path.name} is not a valid .safetensors file")
-        header = json.loads(f.read(size))
-    header.pop("__metadata__", None)
-    return header
-
-
-def zimage_weight_format(path: Path) -> str | None:
-    """Weight format of a Z-Image transformer file, from its header.
-
-    ``None``: BF16/FP16/FP32 weights. ``"float8_e4m3fn"`` / ``"float8_e5m2"``: plain FP8
-    (weights cast straight to FP8, same names as the BF16 release). ``SCALED_FP8``: ComfyUI's
-    quantized FP8 (FP8 weight x F32 ``weight_scale`` per layer). Other quantized formats
-    (int8, NVFP4, other scale layouts) need their own loaders and are rejected.
-    """
-    header = read_safetensors_header(path)
-    if not any(key in header for key in _ZIMAGE_KEYS):
-        raise ValueError(f"{path.name} is not a Z-Image transformer checkpoint")
-    if "all_x_embedder.2-1.weight" in header:  # the single-file converter expects ComfyUI names
-        raise ValueError(f"{path.name} uses Diffusers tensor names; use a ComfyUI-layout file")
-    scaled = {key.removesuffix("_scale") for key in header if key.endswith(".weight_scale")}
-    weights = {
-        key: info["dtype"]
-        for key, info in header.items()
-        if not key.endswith((*_COMFY_QUANT_EXTRAS, ".weight_scale"))
-    }
-    if any("scale" in key.rsplit(".", 1)[-1] for key in weights):
-        raise ValueError(f"{path.name} uses an unsupported quantization; use BF16 or FP8")
-    dtypes = set(weights.values())
-    fp8 = {_FP8_DTYPES[d] for d in dtypes if d in _FP8_DTYPES}
-    unsupported = dtypes - set(_FP8_DTYPES) - {"BF16", "F16", "F32"}
-    if unsupported or len(fp8) > 1 or any(weights.get(w) not in _FP8_DTYPES for w in scaled):
-        raise ValueError(f"{path.name}: unsupported weight types {', '.join(sorted(dtypes))}")
-    if scaled:
-        return SCALED_FP8
-    return fp8.pop() if fp8 else None
-
-
-def describe_weight_format(fmt: str | None, compute: str = "bfloat16") -> str:
-    if fmt == SCALED_FP8:
-        return f"scaled FP8, dequantized to {compute}"
-    return f"{fmt} storage, {compute} compute" if fmt else compute
-
-
-def dequantize_scaled_fp8(path: Path, dtype: Any) -> dict[str, Any]:
-    """ComfyUI scaled-FP8 file -> plain state dict: ``weight x weight_scale`` in ``dtype``.
-
-    The scale is a scalar or one value per output row (broadcasts either way).
-    """
-    from safetensors.torch import load_file
-
-    state = load_file(str(path))
-    for key in [k for k in state if k.endswith(".weight_scale")]:
-        weight = key.removesuffix("_scale")
-        state[weight] = (state[weight].float() * state.pop(key)).to(dtype)
-    return {k: v for k, v in state.items() if not k.endswith(_COMFY_QUANT_EXTRAS)}
 
 
 def configure_cuda_allocator() -> None:
@@ -883,13 +818,13 @@ class DiffusersBackend(_BatchedBackend):
         if self.family == "sd15":
             pipe = diffusers.StableDiffusionPipeline.from_single_file(
                 str(self.model_path),
-                torch_dtype=dtype,
+                dtype=dtype,
                 safety_checker=None,
                 requires_safety_checker=False,
             )
         elif self.family == "sdxl":
             pipe = diffusers.StableDiffusionXLPipeline.from_single_file(
-                str(self.model_path), torch_dtype=dtype, add_watermarker=False
+                str(self.model_path), dtype=dtype, add_watermarker=False
             )
         else:
             pipe = self._load_zimage(dtype)
@@ -904,9 +839,9 @@ class DiffusersBackend(_BatchedBackend):
         # quantize twice), so it needs BF16 VRAM.
         source = dequantize_scaled_fp8(path, dtype) if fmt == SCALED_FP8 else str(path)
         transformer = diffusers.ZImageTransformer2DModel.from_single_file(
-            source, config=self.zimage_components, subfolder="transformer", torch_dtype=dtype
+            source, config=self.zimage_components, subfolder="transformer", dtype=dtype
         )
-        if fmt in _FP8_DTYPES.values():
+        if fmt in FP8_DTYPES.values():
             # Keep weights in FP8 (half the VRAM), upcast per layer to compute in BF16. Exact
             # for a plain FP8 file; saves memory, not time. Precision-sensitive layers stay BF16.
             transformer.enable_layerwise_casting(
@@ -917,7 +852,7 @@ class DiffusersBackend(_BatchedBackend):
             f"encoder + VAE from {self.zimage_components} (first run downloads ~7.7 GiB)"
         )
         return diffusers.ZImagePipeline.from_pretrained(
-            self.zimage_components, transformer=transformer, torch_dtype=dtype
+            self.zimage_components, transformer=transformer, dtype=dtype
         )
 
     def _img2img_from(self, pipe: Any) -> Any:
@@ -931,11 +866,11 @@ class DiffusersBackend(_BatchedBackend):
 
         if self.family == "sd15":
             return diffusers.StableDiffusionImg2ImgPipeline.from_pipe(
-                pipe, safety_checker=None, requires_safety_checker=False, torch_dtype=pipe.dtype
+                pipe, safety_checker=None, requires_safety_checker=False, dtype=pipe.dtype
             )
         if self.family == "zimage":
             return diffusers.ZImageImg2ImgPipeline(**pipe.components)
-        img2img = diffusers.StableDiffusionXLImg2ImgPipeline.from_pipe(pipe, torch_dtype=pipe.dtype)
+        img2img = diffusers.StableDiffusionXLImg2ImgPipeline.from_pipe(pipe, dtype=pipe.dtype)
         img2img.watermark = None  # SPEC §4: never watermark
         return img2img
 
@@ -1060,7 +995,9 @@ class DiffusersBackend(_BatchedBackend):
         prompts = [spec.prompt for spec in batch]
         negatives = [spec.negative_prompt for spec in batch]
         if self.spec.prompt_weights:
-            embeds = encode_prompt_batch(pipe, self.family, prompts, negatives)
+            # SD/SDXL pipelines only use negatives with CFG (guidance_scale > 1).
+            cfg = req.guidance_scale > 1
+            embeds = encode_prompt_batch(pipe, self.family, prompts, negatives if cfg else None)
         else:  # e.g. Z-Image: Qwen3 chat-template encoding stays in the pipeline
             embeds = {"prompt": prompts, "negative_prompt": negatives}
         # One generator per image: an image depends only on its own seed (SPEC §7).

@@ -220,9 +220,11 @@ def _apply_weights(z: Any, weights: Any) -> Any:
 
 
 def encode_prompt_batch(
-    pipe: Any, family: str, prompts: Sequence[str], negative_prompts: Sequence[str]
+    pipe: Any, family: str, prompts: Sequence[str], negative_prompts: Sequence[str] | None
 ) -> dict[str, Any]:
     """Return ``prompt_embeds`` / ``negative_prompt_embeds`` (+ pooled for SDXL) kwargs.
+
+    ``negative_prompts=None`` (no CFG pass) returns the positive kwargs only.
 
     Each distinct string is encoded once; all prompts in the batch are padded to the
     same number of 77-token chunks. Unweighted prompts of ≤75 tokens produce exactly the
@@ -237,7 +239,7 @@ def encode_prompt_batch(
     if sdxl:
         encoders.append((pipe.tokenizer_2, pipe.text_encoder_2))
 
-    texts = list(dict.fromkeys([*prompts, *negative_prompts]))
+    texts = list(dict.fromkeys([*prompts, *(negative_prompts or ())]))
     tokens = {
         (i, text): weighted_token_ids(text, _tokenize_fn(tok))
         for i, (tok, _) in enumerate(encoders)
@@ -275,7 +277,12 @@ def encode_prompt_batch(
     def stack(items: Sequence[str]) -> Any:
         return torch.cat([embeds[t] for t in items])
 
-    kwargs = {"prompt_embeds": stack(prompts), "negative_prompt_embeds": stack(negative_prompts)}
+    kwargs = {"prompt_embeds": stack(prompts)}
+    if sdxl:
+        kwargs["pooled_prompt_embeds"] = torch.cat([pooled[t] for t in prompts]).to(dtype)
+    if negative_prompts is None:
+        return kwargs
+    kwargs["negative_prompt_embeds"] = stack(negative_prompts)
     if sdxl:
         neg_pooled = [pooled[t] for t in negative_prompts]
         if getattr(pipe.config, "force_zeros_for_empty_prompt", False):
@@ -284,6 +291,5 @@ def encode_prompt_batch(
                 if text == "":
                     kwargs["negative_prompt_embeds"][row].zero_()
                     neg_pooled[row] = torch.zeros_like(neg_pooled[row])
-        kwargs["pooled_prompt_embeds"] = torch.cat([pooled[t] for t in prompts]).to(dtype)
         kwargs["negative_pooled_prompt_embeds"] = torch.cat(neg_pooled).to(dtype)
     return kwargs

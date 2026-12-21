@@ -96,6 +96,11 @@ where we are, and what we learned.
   `doctor` fails only on CUDA. Local `uv.lock` now resolves diffusers 0.43.0; all groups 321 passed.
 - diffusers 0.43 deprecates `torch_dtype=` in favour of `dtype=` (removal in 1.0.0); still works.
 - Next: torch 2.15 (CUDA 13.2) is announced for Colab; rerun this check when it lands.
+- Same day: `torch_dtype=` → `dtype=` (accepted since 0.42.1); Z-Image weight-file helpers moved
+  to `src/zimage_weights.py`; SD/SDXL skip negative-prompt encoding at CFG <= 1 (an ignored long
+  negative no longer pads the positive embeddings); non-GET requests with `Sec-Fetch-Site`
+  cross-site/same-site get 403 (form-POST upload CSRF when run locally) — confirm uploads still
+  work through Colab's proxy on the next run. Suite 329 passed locally / 316 on Colab pins.
 - `doctor` now reports the innermost exception (diffusers wraps import errors).
 
 ## Still unverified (needs Colab)
@@ -120,7 +125,7 @@ where we are, and what we learned.
 
 - Code map: `src/prompting.py` (dynamic + weighted prompts), `src/backend.py` (types, request
   normalization/validation, `MicroBatcher`, `_BatchedBackend` job loop, mock + Diffusers
-  backends), `src/server.py`, `src/cli.py`, `src/benchmark.py`, `src/static/index.html`,
+  backends), `src/zimage_weights.py` (Z-Image header checks, scaled-FP8 dequant), `src/server.py`, `src/cli.py`, `src/benchmark.py`, `src/static/index.html`,
   `notebooks/colab_utils.py` + `colab.ipynb`.
 - `MicroBatcher` stores a size limit only after an OOM, and only from a full-size success (a
   smaller remainder batch never lowers it).

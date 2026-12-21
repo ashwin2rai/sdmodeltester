@@ -334,6 +334,25 @@ def test_upload_validation(env):
     assert traversal == "evil.png" and (state.inputs_dir / "evil.png").is_file()
 
 
+@pytest.mark.parametrize("site", ["cross-site", "same-site"])
+def test_cross_site_writes_rejected(env, site):
+    state, client, _ = env
+    headers = {"Sec-Fetch-Site": site}
+    data = {"file": (io.BytesIO(png_bytes()), "photo.png")}
+    assert client.post("/api/upload", data=data, headers=headers).status_code == 403
+    assert client.delete("/api/clear-all", headers=headers).status_code == 403
+    assert list(state.inputs_dir.iterdir()) == []
+    assert client.get("/api/status", headers=headers).status_code == 200  # reads still work
+
+
+@pytest.mark.parametrize("site", ["same-origin", "none"])
+def test_same_origin_writes_allowed(env, site):
+    _, client, _ = env
+    data = {"file": (io.BytesIO(png_bytes()), "photo.png")}
+    response = client.post("/api/upload", data=data, headers={"Sec-Fetch-Site": site})
+    assert response.status_code == 200
+
+
 def test_listings_newest_first_and_filtered(env):
     state, client, _ = env
     for i, name in enumerate(["old.png", "mid.jpg", "new.webp"]):

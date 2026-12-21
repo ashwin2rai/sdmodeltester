@@ -20,8 +20,8 @@ from src.backend import (
     resolve_job,
     round_dimension,
     validate_request,
-    zimage_weight_format,
 )
+from src.zimage_weights import zimage_weight_format
 from tests.test_seeds import make_request
 
 

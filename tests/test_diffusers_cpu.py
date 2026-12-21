@@ -333,6 +333,37 @@ def test_sdxl_empty_negative_is_zeros():
     assert torch.count_nonzero(out["negative_prompt_embeds"][1]) > 0
 
 
+def test_no_cfg_encodes_positive_prompts_only(loaded, monkeypatch):
+    calls = []
+    encoder = loaded.txt2img.text_encoder
+    original = encoder.forward
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(encoder, "forward", counting)
+    out = encode_prompt_batch(loaded.txt2img, loaded.family, ["a cat"], None)
+    assert len(calls) == 1
+    expected = {"prompt_embeds"} | ({"pooled_prompt_embeds"} if loaded.family == "sdxl" else set())
+    assert set(out) == expected
+
+
+def test_negative_prompt_cannot_change_image_without_cfg(loaded, tmp_path):
+    """At CFG <= 1 the pipeline ignores negatives, so even a long one changes nothing."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    paths = [
+        loaded.generate(
+            resolve_job(tiny_request(guidance_scale=1.0, negative_prompt=neg), family="sd15"),
+            tmp_path / sub,
+        ).output_paths[0]
+        for neg, sub in (("", "a"), ("word " * 40, "b"))
+    ]
+    with Image.open(paths[0]) as x, Image.open(paths[1]) as y:
+        assert x.tobytes() == y.tobytes()
+
+
 # ---------------------------------------------------------------------------
 # Generation
 # ---------------------------------------------------------------------------
