@@ -1,4 +1,4 @@
-"""Prompt processing: one-level dynamic alternatives and (later) weighted embeddings.
+"""Prompt processing: one-level dynamic alternatives and weighted embeddings.
 
 Dynamic syntax::
 

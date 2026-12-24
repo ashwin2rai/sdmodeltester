@@ -1,7 +1,7 @@
 """Request/result types, pure-Python job resolution, and generation backends.
 
 This module must stay importable without torch/diffusers. The real Diffusers
-backend (Phase 3) imports them lazily inside its methods.
+backend imports them lazily inside its methods.
 """
 
 from __future__ import annotations

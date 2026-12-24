@@ -180,7 +180,7 @@ Order: validate braces → choose alternatives per image → weighted embeddings
   session. Partial PNGs from a failed job stay on disk but never become the "latest" result.
   Progress via `callback_on_step_end`, e.g. `Batch 1/2 · denoising 14/25`, continuous overall.
 - **Mock backend**: no torch/diffusers/network/GPU; same types, seeds, prompts, preprocessing,
-  paths; placeholder PNGs showing family/mode/seed/prompt; configurable delays, simulated OOM
+  paths; placeholder PNGs showing family/mode/seed (never prompt text); configurable delays, simulated OOM
   and failures.
 - **Optimization profiles**: `baseline` (FP16 + SDPA; default until L4 benchmarks decide),
   `compile` (channels_last UNet — or the Z-Image transformer — + `torch.compile(reduce-overhead)`), `compile-max` (+ compiled
@@ -196,7 +196,7 @@ Order: validate braces → choose alternatives per image → weighted embeddings
 
 Flask + one loader thread + one GPU worker. Backend states: starting, loading, optimizing,
 warming, ready, error. A job dequeued before readiness shows as `waiting_for_model`. Bounded
-queue of 5 pending jobs (429 when full). A fatal load error fails waiting/pending jobs, rejects
+queue of 15 pending jobs (429 when full). A fatal load error fails waiting/pending jobs, rejects
 new ones (503) and leaves the UI up for diagnosis.
 
 | Endpoint | Behaviour |
@@ -289,8 +289,8 @@ policies apply.
 No app auth (personal tool behind Colab's proxy). Enforce: `secure_filename`, no arbitrary
 paths over HTTP, names resolved only inside `inputs/`/`outputs/`, upload type checks, model path
 only at startup, tokens never sent to the browser or logged. The server log records state
-changes, jobs (settings, seeds, resolved prompts), OOM fallbacks, saved files and errors with
-tracebacks in the terminal; the browser shows a short subset.
+changes, jobs (settings, seeds), OOM fallbacks, saved files and errors with tracebacks in the terminal.
+Resolved prompts appear only in the browser's log, never in the terminal or `server.log`.
 
 ## 15. Later (V2 candidates)
 
