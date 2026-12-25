@@ -236,18 +236,37 @@ def test_enqueue_rejects_non_object_body(env):
 def test_img2img_job_uses_uploaded_input(env):
     state, client, _ = ready_env(env)
     name = upload(client, png_bytes((300, 200), "green")).get_json()["filename"]
-    response = queue(client, input_image=name, strength=None)  # null -> family default
+    response = queue(client, input_image=name, influence=None, steps=None)  # null -> family default
     assert response.status_code == 200
     wait_until(lambda: state.latest_completed is not None)
-    assert state.latest_completed.job.request.strength == 0.6
+    request = state.latest_completed.job.request
+    assert request.influence == 5 and request.steps == 15
     assert state.latest_completed.job.request.input_image == state.inputs_dir / name
 
 
-def test_strength_ignored_for_txt2img(env):
+def test_influence_ignored_for_txt2img(env):
     state, client, _ = ready_env(env)
-    assert queue(client, strength=0.4).status_code == 200
+    assert queue(client, influence=4).status_code == 200
     wait_until(lambda: state.latest_completed is not None)
-    assert state.latest_completed.job.request.strength is None
+    assert state.latest_completed.job.request.influence is None
+
+
+def test_influence_options(env):
+    _, client, _ = env
+
+    def options(**query):
+        return client.get("/api/influence", query_string=query)
+
+    coarse = options(steps=4, sampler="euler").get_json()
+    assert coarse["control"].startswith("4 steps: coarse control, jumps of up to ")
+    assert coarse["few_steps"] and coarse["settings"][0] < 1 and coarse["settings"][-1] > 9
+    fine = options(steps=50, sampler="euler").get_json()
+    assert len(fine["settings"]) > len(coarse["settings"]) and not fine["few_steps"]
+    for bad in ({}, {"steps": "x"}, {"steps": 0, "sampler": "euler"}, {"steps": 4}):
+        assert options(**bad).status_code == 400
+    labels = client.get("/api/config").get_json()["influence_labels"]
+    assert labels[0] == {"below": 2, "label": "Very low"}
+    assert labels[-1] == {"below": None, "label": "Very high"}
 
 
 # ---------------------------------------------------------------------------

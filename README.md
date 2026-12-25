@@ -58,9 +58,17 @@ uv run python -m src.cli doctor --model models/x.safetensors --model-family sdxl
 uv run python -m src.cli generate --mock --model-family sd15 --prompt "a {white | black} cat" \
     --seed 123 --images 4 --output-dir outputs
 uv run python -m src.cli generate --model-family sdxl --model models/x.safetensors \
-    --prompt "portrait, (white hair:1.2)" --image inputs/src.png --strength 0.6
+    --prompt "portrait, (white hair:1.2)" --image inputs/src.png --influence 5
 uv run python -m src.cli serve --mock --model-family sdxl --port 8000    # open http://127.0.0.1:8000
 ```
+
+### Image influence (image-to-image)
+
+`--influence` / the UI slider goes from 0.1 (almost ignore the input image) to 10 (almost
+unchanged); 5 is balanced. It means roughly the same for every model, sampler and step count.
+Every requested step runs. With few steps SD/SDXL only has a few distinct settings, so the
+slider snaps to them and says how coarse it is; Z-Image is always smooth. The per-model curves
+are estimates: tune `CURVES` in `src/influence.py`.
 
 ### Benchmark (Phase 8, run on the L4)
 
@@ -77,7 +85,7 @@ recommended default profile, plus a contact sheet in `outputs/benchmark/` for vi
 On Colab, run it from a terminal or a scratch cell in `/content/sdmodeltester` after stopping
 the UI server (it needs the VRAM).
 
-Unset knobs (`--width`, `--height`, `--steps`, `--cfg`, `--sampler`, `--strength`) use the
+Unset knobs (`--width`, `--height`, `--steps`, `--cfg`, `--sampler`, `--influence`) use the
 model family's defaults. `generate` prints output paths on stdout and progress on stderr.
 Exit codes: 0 success, 1 runtime/load failure (or `doctor` found a missing required
 capability), 2 invalid arguments or request.
@@ -102,8 +110,7 @@ python -m src.cli serve --model-family zimage --model models/z_image_turbo_fp8_e
 The undistilled Z-Image (Apache 2.0), e.g. Comfy-Org's `z_image_bf16.safetensors` (11.5 GiB).
 Same file formats and checks as Turbo; its text encoder, VAE and scheduler (flow shift 6) come
 from `Tongyi-MAI/Z-Image` (~7.7 GiB on first load). Real CFG, so negative prompts work, at about
-twice the compute per step. Defaults: 1024², 28 steps, CFG 4, img2img strength 0.45 (the same
-starting noise as Turbo's 0.6).
+twice the compute per step. Defaults: 1024², 28 steps, CFG 4.
 
 ## Run on Colab (L4)
 

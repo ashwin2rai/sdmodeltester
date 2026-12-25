@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import logging
+import math
 import os
 import queue
 import shutil
@@ -36,8 +37,10 @@ from src.backend import (
     ValidationError,
     collision_safe_path,
     describe_request,
+    influence_options,
     resolve_job,
 )
+from src.influence import LABELS as INFLUENCE_LABELS
 
 MAX_QUEUE = 15
 LOG_LINES = 300
@@ -251,7 +254,7 @@ class ServerState:
         if failed:
             self.log(f"Job {record.id}: failed — backend unavailable")
             return
-        settings, *prompts = describe_request(record.job)
+        settings, *prompts = describe_request(record.job, self.backend.family)
         self.log(f"Job {record.id}: {settings}")
         for line in prompts:
             self.log(f"Job {record.id}: {line}", private=True)
@@ -389,15 +392,15 @@ def request_from_json(data: Any, family: str, inputs_dir: Path) -> GenerationReq
         raise ValidationError("prompt is required")
 
     input_image = None
-    strength = None
+    influence, steps = None, d.steps
     name = data.get("input_image")
     if name not in (None, ""):
         input_image = safe_child(inputs_dir, name, INPUT_EXTENSIONS)
         if input_image is None:
             raise ValidationError(f"input image not found: {name}")
-        strength = data.get("strength")
-        if strength is None:
-            strength = d.strength
+        influence, steps = data.get("influence"), d.img2img_steps
+        if influence is None:
+            influence = d.influence
 
     def get(key: str, default: Any) -> Any:
         value = data.get(key)
@@ -408,13 +411,13 @@ def request_from_json(data: Any, family: str, inputs_dir: Path) -> GenerationReq
         negative_prompt=negative,
         width=get("width", d.width),
         height=get("height", d.height),
-        steps=get("steps", d.steps),
+        steps=get("steps", steps),
         guidance_scale=get("guidance_scale", d.guidance_scale),
         sampler=get("sampler", d.sampler),
         seed=get("seed", d.seed),
         num_images=get("num_images", d.num_images),
         input_image=input_image,
-        strength=strength,
+        influence=influence,
     )
 
 
@@ -456,11 +459,23 @@ def create_app(state: ServerState) -> Flask:
                 "model_family": family,
                 "model_name": state.backend.model_name,
                 "defaults": dataclasses.asdict(FAMILIES[family].defaults),
+                "influence_labels": [  # null: no upper bound (JSON has no infinity)
+                    {"below": upper if math.isfinite(upper) else None, "label": name}
+                    for upper, name in INFLUENCE_LABELS
+                ],
                 "samplers": [
                     {"id": sid, "label": SAMPLER_LABELS[sid]} for sid in FAMILIES[family].samplers
                 ],
             }
         )
+
+    @app.get("/api/influence")
+    def influence():
+        try:
+            steps = int(request.args.get("steps", ""))
+            return jsonify(influence_options(family, request.args.get("sampler", ""), steps))
+        except ValueError as exc:  # incl. ValidationError
+            return _error(str(exc), 400)
 
     @app.get("/api/status")
     def status():

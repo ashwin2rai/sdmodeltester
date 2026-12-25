@@ -119,9 +119,10 @@ def benchmark_profile(
     alt_w, alt_h = alt_size or ALT_SIZES[FAMILIES[family].arch]
     for which in ("first", "second"):
         timed(f"new_size_{which}", lambda: runner.run(width=alt_w, height=alt_h))
-    strength = FAMILIES[family].defaults.strength
+    d = FAMILIES[family].defaults
+    img2img = dict(influence=d.influence, steps=min(runner.defaults["steps"], d.img2img_steps))
     for which in ("first", "second"):
-        timed(f"img2img_{which}", lambda: runner.run(input_image=first, strength=strength))
+        timed(f"img2img_{which}", lambda: runner.run(input_image=first, **img2img))
 
     return {
         "profile_active": getattr(backend, "active_optimization", profile),
@@ -200,7 +201,7 @@ def functional_checks(
         return ok, f"{n} image(s) in {secs:.1f}s", result.output_paths
 
     def img2img(n: int):
-        result, secs = r.run(input_image=first[0], strength=d.strength, seed=600, num_images=n)
+        result, secs = r.run(input_image=first[0], influence=d.influence, seed=600, num_images=n)
         ok = len(result.output_paths) == n
         return ok and sized(result, r.defaults["width"], r.defaults["height"]), \
             f"{n} image(s) in {secs:.1f}s", result.output_paths  # fmt: skip

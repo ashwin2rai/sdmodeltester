@@ -52,26 +52,26 @@ def test_request_uses_family_defaults(family, size, cfg):
     req, notes = cli.build_request(args)
     assert (req.width, req.height, req.guidance_scale, req.steps) == (size, size, cfg, 25)
     assert req.sampler == "dpmpp_2m_sde_karras" and req.seed == -1 and req.num_images == 1
-    assert req.input_image is None and req.strength is None and notes == []
+    assert req.input_image is None and req.influence is None and notes == []
 
 
-def test_strength_ignored_without_image():
+def test_influence_ignored_without_image():
     args = cli.build_parser().parse_args(
-        ["generate", "--mock", "--model-family", "sd15", "--prompt", "x", "--strength", "0.3"]
+        ["generate", "--mock", "--model-family", "sd15", "--prompt", "x", "--influence", "3"]
     )
     req, notes = cli.build_request(args)
-    assert req.strength is None
+    assert req.influence is None
     assert "ignored" in notes[0]
 
 
-def test_image_gets_default_strength(tmp_path):
+def test_image_gets_default_influence_and_steps(tmp_path):
     src = tmp_path / "in.png"
     Image.new("RGB", (64, 64)).save(src)
     args = cli.build_parser().parse_args(
         ["generate", "--mock", "--model-family", "sdxl", "--prompt", "x", "--image", str(src)]
     )
     req, _ = cli.build_request(args)
-    assert req.input_image == src and req.strength == 0.6
+    assert req.input_image == src and req.influence == 5 and req.steps == 15
 
 
 # ---------------------------------------------------------------------------
@@ -105,16 +105,16 @@ def test_generate_mock_img2img(tmp_path):
             *gen_args(out_dir, "--prompt", "x"),
             "--image",
             str(src),
-            "--strength",
-            "0.1",
+            "--influence",
+            "3",
             "--steps",
-            "5",
+            "1",
         ]
     )
     assert code == 0
-    assert any("steps raised from 5 to 10" in line for line in err)
+    assert any("steps raised from 1 to 2" in line for line in err)
     summary = next(line for line in err if line.startswith("Job 1:"))
-    assert "img2img" in summary and "strength 0.1" in summary
+    assert "img2img" in summary and "influence 3 (Low, starts at " in summary
 
 
 def test_generate_reports_corrections(tmp_path):
@@ -249,10 +249,11 @@ def gpu_env(monkeypatch):
     return install
 
 
-def test_doctor_l4_passes(gpu_env):
-    gpu_env()
+@pytest.mark.parametrize("name", ["NVIDIA L4", "Tesla T4"])
+def test_doctor_supported_gpu_passes(gpu_env, name):
+    gpu_env(gpu_name=name)
     checks = by_name(cli.collect_diagnostics(mock=False, compile_check=True))
-    assert checks["GPU"].value == "NVIDIA L4" and checks["GPU"].status == "ok"
+    assert checks["GPU"].value == name and checks["GPU"].status == "ok"
     assert checks["GPU memory"].value == "24.0 GiB"
     assert checks["CUDA available"].status == "ok"
     assert checks["compile smoke check"].value == "ok"
@@ -260,7 +261,7 @@ def test_doctor_l4_passes(gpu_env):
 
 
 def test_doctor_other_gpu_only_warns(gpu_env):
-    gpu_env(gpu_name="Tesla T4")
+    gpu_env(gpu_name="Tesla V100")
     checks = by_name(cli.collect_diagnostics(mock=False))
     assert checks["GPU"].status == "warn"
     assert checks["compile smoke check"].value == "not-run"

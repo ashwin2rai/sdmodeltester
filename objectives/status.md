@@ -4,7 +4,7 @@ Persistent memory for development sessions — read first when resuming, update 
 What the repo must do (incl. all owner decisions) is in `SPEC.md`; this file is how we work,
 where we are, and what we learned.
 
-**Last updated:** 2026-12-21
+**Last updated:** 2026-12-24
 
 ## Working agreement (owner)
 
@@ -39,7 +39,7 @@ where we are, and what we learned.
 | Run the notebook on Colab, fix what reality finds, pin `requirements-inference.txt` ranges | needs Colab |
 | Z-Image Turbo family (`zimage`, SPEC §4a): BF16 + plain FP8 transformer files, tiny-model CPU tests through the real single-file loader | done locally — awaiting owner review; needs Colab |
 | Fix: img2img `from_pipe` upcast SD/SDXL to FP32 (SPEC §4) | done — re-measure SD/SDXL speed/VRAM on Colab |
-| Z-Image continuous img2img strength (SPEC §4a) for light image guidance at 4–5 steps | done locally — awaiting owner review; check strength 0.8–0.95 on Colab |
+| Image influence slider replacing strength, all families (SPEC §7); `doctor` accepts L4 and T4 | done locally — awaiting owner review; tune curves on real images |
 | Z-Image base family (`zimage-base`, SPEC §4b): tiny-model CPU tests incl. own shift-6 scheduler + CFG | done locally, incl. notebook dropdown + download note; needs Colab (VRAM with CFG) |
 
 ## Verified against Colab without a GPU (2026-10-04)
@@ -122,11 +122,22 @@ where we are, and what we learned.
 - On Colab, run the benchmark from a terminal or scratch cell in `/content/sdmodeltester` after
   stopping the UI server (it needs the VRAM).
 
+## Img2img strength measurements (2026-12-24, diffusers 0.43 schedulers on CPU)
+
+- Starting noise `sigma/(1+sigma)` for the same strength differs by sampler and family. Strength 0.3:
+  DPM++ 2M Karras 20%, Euler 40% (25 steps), Z-Image Turbo 56%, base 72%.
+- Image influence (SPEC §7, `src/influence.py`) replaces strength for this reason. Euler a / DPM2
+  don't accept custom sigmas, so SD/SDXL run the last `n` steps of an `N`-step schedule. "linspace"
+  timesteps make the full range (~94% to 15% noise) reachable for all six samplers at any `n`;
+  the checkpoints' "leading" spacing capped Euler at ~80% noise at 4 steps. The pure-Python
+  schedule maths is checked against the real schedulers in `tests/test_diffusers_cpu.py`.
+- To do on a real GPU (any): one image at influence 1/3/5/7/9 per family, then adjust `CURVES`.
+
 ## Implementation notes
 
 - Code map: `src/prompting.py` (dynamic + weighted prompts), `src/backend.py` (types, request
   normalization/validation, `MicroBatcher`, `_BatchedBackend` job loop, mock + Diffusers
-  backends), `src/zimage_weights.py` (Z-Image header checks, scaled-FP8 dequant), `src/server.py`, `src/cli.py`, `src/benchmark.py`, `src/static/index.html`,
+  backends), `src/influence.py` (image influence → starting noise and schedules), `src/zimage_weights.py` (Z-Image header checks, scaled-FP8 dequant), `src/server.py`, `src/cli.py`, `src/benchmark.py`, `src/static/index.html`,
   `notebooks/colab_utils.py` + `colab.ipynb`.
 - `MicroBatcher` stores a size limit only after an OOM, and only from a full-size success (a
   smaller remainder batch never lowers it).

@@ -31,6 +31,7 @@ from src.backend import (  # noqa: E402
     DiffusersBackend,
     GenerationError,
     make_scheduler,
+    plan_img2img,
     resolve_job,
 )
 from src.prompting import encode_prompt_batch  # noqa: E402
@@ -408,14 +409,35 @@ def test_img2img(loaded, tmp_path):
     out_dir.mkdir()
     events = []
     job = resolve_job(
-        tiny_request(input_image=src, strength=0.5, steps=4, num_images=2, width=64, height=80),
+        tiny_request(input_image=src, influence=5, steps=4, num_images=2, width=64, height=80),
         family="sd15",
     )
     result = loaded.generate(job, out_dir, lambda f, m: events.append(m))
     assert len(result.output_paths) == 2
     with Image.open(result.output_paths[0]) as img:
         assert img.size == (64, 80)
-    assert events[-1] == "denoising 2/2"  # int(4 * 0.5) denoising steps
+    assert events[-1] == "denoising 4/4"  # every requested step runs
+
+
+@pytest.mark.parametrize("sampler", FAMILIES["sd15"].samplers)
+@pytest.mark.parametrize(("steps", "influence"), [(2, 5), (3, 0.1), (4, 10)])
+def test_img2img_starts_at_the_planned_noise(loaded, sampler, steps, influence):
+    """src/influence.py's schedule maths matches the real scheduler and pipeline."""
+    req = tiny_request(input_image=Path("x.png"), influence=influence, steps=steps, sampler=sampler)
+    job = resolve_job(req, family=loaded.family)
+    seen = []
+    loaded._run_pipeline(
+        job.request, job.images, Image.new("RGB", (SIZE, SIZE)), lambda *a: seen.append(a)
+    )
+    scheduler = loaded.img2img.scheduler
+    order = scheduler.order
+    plan = plan_img2img(job.request, loaded.family)
+    start = (plan.schedule_steps - steps) * order
+    assert scheduler.begin_index == start
+    sigma = float(scheduler.sigmas[start])
+    assert sigma / (1 + sigma) == pytest.approx(plan.noise, abs=0.002)
+    assert len(scheduler.timesteps[start:]) == (steps if order == 1 else 2 * steps - 1)
+    assert seen
 
 
 def test_oom_fallback_on_real_pipeline(tmp_path):
@@ -736,7 +758,7 @@ def test_zimage_base_uses_its_own_scheduler_and_cfg(zimage_base, tmp_path):
 def test_zimage_base_img2img(zimage_base, tmp_path):
     src = tmp_path / "in.png"
     Image.new("RGB", (SIZE, SIZE), "red").save(src)
-    req = zimage_request(guidance_scale=4.0, input_image=src, strength=0.6)
+    req = zimage_request(guidance_scale=4.0, input_image=src, influence=5)
     result = zimage_base.generate(resolve_job(req, family="zimage-base"), tmp_path)
     assert len(result.output_paths) == 1
 
@@ -787,17 +809,15 @@ def test_zimage_img2img(zimage, tmp_path):
     Image.new("RGB", (400, 300), (200, 30, 30)).save(src)
     (tmp_path / "out").mkdir()
     events = []
-    req = zimage_request(input_image=src, strength=0.5, steps=4, width=64, height=80)
+    req = zimage_request(input_image=src, influence=5, steps=4, width=64, height=80)
     result = zimage.generate(
         resolve_job(req, family="zimage"), tmp_path / "out", lambda f, m: events.append(m)
     )
     with Image.open(result.output_paths[0]) as img:
         assert img.size == (64, 80)
-    assert events[-1] == "denoising 4/4"  # continuous strength: every step runs
-    # The schedule starts at the shifted strength, not at a snapped step boundary.
-    shift = zimage.img2img.scheduler.config.shift
+    assert events[-1] == "denoising 4/4"  # every requested step runs
     start = float(zimage.img2img.scheduler.sigmas[0])
-    assert start == pytest.approx(shift * 0.5 / (1 + (shift - 1) * 0.5), abs=1e-4)
+    assert start == pytest.approx(plan_img2img(req, "zimage").noise, abs=1e-4)
 
 
 def test_zimage_cfg_uses_negative_prompt(zimage, tmp_path):

@@ -102,7 +102,7 @@ def test_img2img_uses_preprocessed_input(backend, tmp_path):
     src = write_input(tmp_path)
     out_dir = tmp_path / "out"
     out_dir.mkdir()
-    _, result = run(backend, out_dir, input_image=src, strength=0.5, width=256, height=384, seed=1)
+    _, result = run(backend, out_dir, input_image=src, influence=6, width=256, height=384, seed=1)
     with Image.open(result.output_paths[0]) as img:
         assert img.size == (256, 384)
         # bottom-right corner keeps the (tinted) green input rather than a flat mock color
@@ -118,7 +118,7 @@ def test_png_has_no_generation_metadata(backend, tmp_path):
     img.save(src, exif=exif)
     out_dir = tmp_path / "out"
     out_dir.mkdir()
-    _, result = run(backend, out_dir, input_image=src, strength=0.6, prompt="secret prompt")
+    _, result = run(backend, out_dir, input_image=src, influence=5, prompt="secret prompt")
     data = result.output_paths[0].read_bytes()
     assert b"secret" not in data
     for chunk in (b"tEXt", b"iTXt", b"zTXt", b"eXIf"):
@@ -149,7 +149,7 @@ def test_progress_reaches_one_and_is_monotonic(backend, tmp_path):
     assert events[13][1] == "denoising 14/25"
 
 
-def test_img2img_progress_counts_denoising_steps(backend, tmp_path):
+def test_img2img_runs_every_requested_step(backend, tmp_path):
     src = write_input(tmp_path)
     out_dir = tmp_path / "out"
     out_dir.mkdir()
@@ -159,11 +159,11 @@ def test_img2img_progress_counts_denoising_steps(backend, tmp_path):
         out_dir,
         progress=lambda f, m: events.append(m),
         input_image=src,
-        strength=0.6,
+        influence=5,
         steps=25,
     )
-    assert len(events) == 15
-    assert events[-1] == "denoising 15/15"
+    assert len(events) == 25
+    assert events[-1] == "denoising 25/25"
 
 
 def test_zimage_img2img_progress_counts_every_step(tmp_path):
@@ -171,7 +171,7 @@ def test_zimage_img2img_progress_counts_every_step(tmp_path):
     b.load()
     events = []
     req = make_request(
-        input_image=write_input(tmp_path), strength=0.9, steps=4, width=512, height=512,
+        input_image=write_input(tmp_path), influence=2, steps=4, width=512, height=512,
         guidance_scale=0.0, sampler="flow_euler",
     )  # fmt: skip
     b.generate(resolve_job(req, family="zimage"), tmp_path, lambda f, m: events.append(m))

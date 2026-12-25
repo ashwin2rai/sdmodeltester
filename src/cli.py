@@ -92,7 +92,11 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--seed", type=int, default=-1, help="-1 = random per image")
     gen.add_argument("--images", type=int, default=1, help="1-10")
     gen.add_argument("--image", type=Path, help="input image for image-to-image")
-    gen.add_argument("--strength", type=float, help="img2img strength")
+    gen.add_argument(
+        "--influence",
+        type=float,
+        help="img2img: 0.1 (almost ignore the image) to 10 (almost unchanged)",
+    )
     gen.add_argument("--output-dir", type=Path, default=Path("outputs"))
 
     serve = command("serve", "run the HTTP server and browser UI")
@@ -133,13 +137,14 @@ def build_backend(args: argparse.Namespace, log: Printer, **mock_options: float)
 def build_request(args: argparse.Namespace) -> tuple[GenerationRequest, list[str]]:
     """Fill unset knobs from family defaults; returns the request and CLI notes."""
     d = FAMILIES[args.model_family].defaults
-    notes, strength = [], None
+    notes, influence, steps = [], None, d.steps
     if args.image is not None:
         if not args.image.is_file():
             raise UsageError(f"input image not found: {args.image}")
-        strength = d.strength if args.strength is None else args.strength
-    elif args.strength is not None:
-        notes.append("--strength ignored: no --image given (text-to-image)")
+        influence = d.influence if args.influence is None else args.influence
+        steps = d.img2img_steps
+    elif args.influence is not None:
+        notes.append("--influence ignored: no --image given (text-to-image)")
 
     def pick(value: Any, default: Any) -> Any:
         return default if value is None else value
@@ -149,13 +154,13 @@ def build_request(args: argparse.Namespace) -> tuple[GenerationRequest, list[str
         negative_prompt=args.negative_prompt,
         width=pick(args.width, d.width),
         height=pick(args.height, d.height),
-        steps=pick(args.steps, d.steps),
+        steps=pick(args.steps, steps),
         guidance_scale=pick(args.cfg, d.guidance_scale),
         sampler=pick(args.sampler, d.sampler),
         seed=args.seed,
         num_images=args.images,
         input_image=args.image,
-        strength=strength,
+        influence=influence,
     )
     return request, notes
 
@@ -180,7 +185,7 @@ def cmd_generate(args: argparse.Namespace, out: Printer, err: Printer) -> int:
         err(f"Error: backend failed to load: {type(exc).__name__}: {exc}")
         return EXIT_FAILURE
 
-    for line in describe_request(job):
+    for line in describe_request(job, args.model_family):
         err(f"Job 1: {line}")
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -341,7 +346,8 @@ def _gpu_checks(compile_check: bool) -> list[Check]:
     if cuda:
         props = torch.cuda.get_device_properties(0)
         checks += [
-            Check("GPU", props.name, "ok" if "L4" in props.name else "warn", "tuned for L4"),
+            Check("GPU", props.name, "ok" if {"L4", "T4"} & set(props.name.split()) else "warn",
+                  "tuned for L4 and T4"),
             Check("GPU memory", f"{props.total_memory / 2**30:.1f} GiB"),
             _probe("FP16 CUDA tensor", lambda: torch.zeros(8, dtype=torch.float16, device="cuda"),
                    "fail"),

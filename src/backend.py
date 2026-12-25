@@ -19,6 +19,7 @@ from typing import Any, Literal, Protocol, TypeVar, get_args
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from src import influence
 from src.prompting import PromptSyntaxError, resolve_prompt_pair, strip_weights, validate_template
 from src.zimage_weights import (
     FP8_DTYPES,
@@ -92,7 +93,8 @@ class FamilyDefaults:
     sampler: str
     seed: int
     num_images: int
-    strength: float
+    influence: float  # img2img only
+    img2img_steps: int
 
 
 @dataclass(frozen=True)
@@ -111,9 +113,11 @@ class FamilySpec:
     # and the pipeline encodes the plain prompts itself.
     prompt_weights: bool = True
     denoiser: str = "unet"
-    # True: img2img strength sets the starting noise level directly and every requested
-    # step runs (custom sigmas), instead of Diffusers' int(steps * strength) truncation.
-    continuous_strength: bool = False
+    # Flow-matching scheduler shift (None: noise-prediction model). Any img2img starting noise
+    # level is reachable with custom sigmas; the SD samplers use src/influence.py's schedules.
+    flow_shift: float | None = None
+    # Below this many steps a strongly changed img2img result may look unfinished.
+    few_steps: int = 10
 
 
 # Z-Image (Turbo and base): VAE factor 8 x patch 2 (the pipeline silently floors any other
@@ -124,32 +128,33 @@ _ZIMAGE = dict(
     dimension_multiple=16,
     prompt_weights=False,
     denoiser="transformer",
-    continuous_strength=True,
 )
 
 FAMILIES: dict[str, FamilySpec] = {
     "sd15": FamilySpec(
-        FamilyDefaults(512, 512, 25, 7.5, "dpmpp_2m_sde_karras", -1, 1, 0.6), _SD_SAMPLERS
+        FamilyDefaults(512, 512, 25, 7.5, "dpmpp_2m_sde_karras", -1, 1, 5.0, 15), _SD_SAMPLERS
     ),
     "sdxl": FamilySpec(
-        FamilyDefaults(1024, 1024, 25, 5.0, "dpmpp_2m_sde_karras", -1, 1, 0.6),
+        FamilyDefaults(1024, 1024, 25, 5.0, "dpmpp_2m_sde_karras", -1, 1, 5.0, 15),
         _SD_SAMPLERS,
         arch="sdxl",
     ),
     # Turbo: 9 steps = 8 transformer passes; distilled, so guidance off (0 = no CFG pass).
     "zimage": FamilySpec(
-        FamilyDefaults(1024, 1024, 9, 0.0, "flow_euler", -1, 1, 0.6),
+        FamilyDefaults(1024, 1024, 9, 0.0, "flow_euler", -1, 1, 5.0, 9),
         ("flow_euler",),
         components="Tongyi-MAI/Z-Image-Turbo",
+        flow_shift=3.0,
+        few_steps=0,
         **_ZIMAGE,
     ),
     # Base: the undistilled model; real CFG (model card: 28-50 steps, guidance 3-5, negative
-    # prompts work). Same transformer layout as Turbo, but its scheduler uses shift 6 (not 3),
-    # so strength 0.45 starts at Turbo's default noise level (83% vs 82% at 0.6).
+    # prompts work). Same transformer layout as Turbo, but its scheduler uses shift 6 (not 3).
     "zimage-base": FamilySpec(
-        FamilyDefaults(1024, 1024, 28, 4.0, "flow_euler", -1, 1, 0.45),
+        FamilyDefaults(1024, 1024, 28, 4.0, "flow_euler", -1, 1, 5.0, 28),
         ("flow_euler",),
         components="Tongyi-MAI/Z-Image",
+        flow_shift=6.0,
         **_ZIMAGE,
     ),
 }
@@ -184,7 +189,7 @@ class GenerationRequest:
     seed: int  # -1 or 0..MAX_SEED on incoming request
     num_images: int  # 1..MAX_IMAGES
     input_image: Path | None = None
-    strength: float | None = None  # required only when input_image exists
+    influence: float | None = None  # 0.1..10; required only when input_image exists
 
     @property
     def mode(self) -> Mode:
@@ -268,23 +273,47 @@ def round_dimension(value: int, multiple: int = DIMENSION_MULTIPLE) -> int:
     return (value + multiple // 2) // multiple * multiple
 
 
-def min_img2img_steps(strength: float) -> int:
-    """Smallest step count for which ``int(steps * strength)`` is at least 1."""
-    steps = max(1, math.ceil(1 / strength))
-    while int(steps * strength) < 1:  # guard against float rounding at the boundary
-        steps += 1
-    return steps
+@dataclass(frozen=True)
+class Img2ImgPlan:
+    """How an img2img request reaches its starting noise level; ``req.steps`` steps run."""
+
+    noise: float  # share of noise at the start, 0..1
+    sigmas: list[float] | None = None  # flow matching: custom schedule
+    schedule_steps: int | None = None  # SD samplers: run the last steps of this many
 
 
-def img2img_sigmas(steps: int, strength: float) -> list[float]:
-    """Unshifted sigmas for a continuous-strength img2img run: ``steps`` evenly spaced values
-    from ``strength`` down to ``strength / steps``.
+def plan_img2img(req: GenerationRequest, family: ModelFamily) -> Img2ImgPlan:
+    spec = FAMILIES[family]
+    noise = influence.noise_for(spec.arch, req.influence)
+    if spec.flow_shift:
+        return Img2ImgPlan(noise, sigmas=influence.flow_sigmas(req.steps, noise, spec.flow_shift))
+    length = influence.sd_schedule_length(req.sampler, req.steps, noise)
+    actual = influence.sd_start_noise(req.sampler, req.steps, length)
+    return Img2ImgPlan(actual, schedule_steps=length)
 
-    Diffusers' default Z-Image schedule is the same with strength 1 (``linspace(1, 1/steps)``);
-    the scheduler applies its shift on top, so strength 0.75 starts at the same noise level
-    as before (90% at shift 3) but any value in between is now reachable.
-    """
-    return [strength * (1 - i / steps) for i in range(steps)]
+
+def influence_options(family: ModelFamily, sampler: str, steps: int) -> dict[str, Any]:
+    """What the influence slider can do at this sampler and step count (for the UI)."""
+    spec = FAMILIES[family]
+    if sampler not in spec.samplers:
+        raise ValidationError(f"sampler {sampler!r} is not available for {family}")
+    if not 1 <= steps <= MAX_STEPS:
+        raise ValidationError(f"steps must be an integer between 1 and {MAX_STEPS}")
+    if spec.flow_shift:
+        settings, coarse, control = None, False, "smooth control"  # None: every value exists
+    else:
+        steps = max(steps, influence.MIN_SD_STEPS)
+        settings = influence.sd_settings(spec.arch, sampler, steps)
+        jump = round(max(b - a for a, b in zip(settings, settings[1:], strict=False)), 1)
+        coarse = jump >= 1
+        kind = "coarse" if coarse else "medium" if jump > 0.5 else "fine"
+        control = f"{kind} control, jumps of up to {jump}"
+    return {
+        "settings": settings,
+        "coarse": coarse,
+        "control": f"{steps} step{'' if steps == 1 else 's'}: {control}",
+        "few_steps": steps < spec.few_steps,
+    }
 
 
 def normalize_request(
@@ -294,8 +323,7 @@ def normalize_request(
 
     - width/height are rounded to the nearest multiple of 8 (16 for Z-Image; range is
       checked afterwards);
-    - img2img steps are raised so at least one denoising step runs (Diffusers runs
-      ``int(steps * strength)`` steps and errors on zero).
+    - SD/SDXL img2img needs at least 2 steps to start from a chosen noise level.
 
     Values of the wrong type are left untouched for ``validate_request`` to reject.
     """
@@ -311,19 +339,12 @@ def normalize_request(
 
     if (
         req.input_image is not None
-        and not FAMILIES[family].continuous_strength
+        and FAMILIES[family].flow_shift is None
         and _is_int(req.steps)
-        and req.steps >= 1
-        and _is_number(req.strength)
-        and 0 < req.strength <= 1
-        and int(req.steps * req.strength) < 1
-        and min_img2img_steps(req.strength) <= MAX_STEPS
+        and 1 <= req.steps < influence.MIN_SD_STEPS
     ):
-        changes["steps"] = min_img2img_steps(req.strength)
-        notes.append(
-            f"steps raised from {req.steps} to {changes['steps']} so strength "
-            f"{req.strength} runs at least 1 denoising step"
-        )
+        changes["steps"] = influence.MIN_SD_STEPS
+        notes.append(f"steps raised from {req.steps} to {changes['steps']} for image-to-image")
 
     return (replace(req, **changes) if changes else req), tuple(notes)
 
@@ -372,16 +393,15 @@ def validate_request(req: GenerationRequest, family: ModelFamily) -> None:
         raise ValidationError(f"seed sequence would exceed the maximum seed {MAX_SEED}")
 
     if req.input_image is None:
-        if req.strength is not None:
-            raise ValidationError("strength applies only to image-to-image requests")
-    else:
-        if not _is_number(req.strength) or not 0 < req.strength <= 1:
-            raise ValidationError("img2img strength must be greater than 0 and at most 1")
-        # Diffusers img2img runs int(steps * strength) denoising steps; zero is an error.
-        if not FAMILIES[family].continuous_strength and int(req.steps * req.strength) < 1:
-            raise ValidationError(
-                f"strength {req.strength} needs more than {MAX_STEPS} steps to denoise"
-            )
+        if req.influence is not None:
+            raise ValidationError("image influence applies only to image-to-image requests")
+    elif not _is_number(req.influence) or not (
+        influence.MIN_INFLUENCE <= req.influence <= influence.MAX_INFLUENCE
+    ):
+        raise ValidationError(
+            f"image influence must be between {influence.MIN_INFLUENCE} and "
+            f"{influence.MAX_INFLUENCE:g}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -432,13 +452,18 @@ def resolve_job(
     )
 
 
-def describe_request(job: ResolvedGenerationJob) -> list[str]:
+def describe_request(job: ResolvedGenerationJob, family: ModelFamily) -> list[str]:
     """Job summary: a settings line (no prompt text), then per-image prompts if dynamic."""
     req = job.request
-    strength = f" · strength {req.strength}" if req.input_image else ""
+    image = ""
+    if req.input_image:
+        image = (
+            f" · influence {req.influence:g} ({influence.label(req.influence)}, "
+            f"starts at {plan_img2img(req, family).noise:.0%} noise)"
+        )
     lines = [
         f"{req.mode} · {SAMPLER_LABELS[req.sampler]} · {req.steps} steps · "
-        f"{req.width}x{req.height} · CFG {req.guidance_scale}{strength} · "
+        f"{req.width}x{req.height} · CFG {req.guidance_scale}{image} · "
         f"{req.num_images} image(s) · seeds {', '.join(map(str, job.seeds))}"
     ]
     if any(spec.prompt != req.prompt for spec in job.images):
@@ -496,14 +521,6 @@ def collision_safe_path(directory: Path, filename: str) -> Path:
         candidate = directory / f"{stem}_{counter}{suffix}"
         counter += 1
     return candidate
-
-
-def denoising_steps(req: GenerationRequest, family: ModelFamily) -> int:
-    """Number of denoising steps the pipeline actually runs (img2img skips the early ones,
-    except for continuous-strength families)."""
-    if req.input_image is None or FAMILIES[family].continuous_strength:
-        return req.steps
-    return int(req.steps * req.strength)
 
 
 # ---------------------------------------------------------------------------
@@ -697,10 +714,9 @@ class MockBackend(_BatchedBackend):
         self.batch_sizes.append(len(batch))
         if self.max_batch is not None and len(batch) > self.max_batch:
             raise MockOutOfMemory(f"mock OOM at batch size {len(batch)}")
-        total_steps = denoising_steps(req, self.family)
-        for step in range(1, total_steps + 1):
+        for step in range(1, req.steps + 1):
             time.sleep(self.step_seconds)
-            on_step(step, total_steps)
+            on_step(step, req.steps)
         for spec in batch:  # a generator, so a simulated failure leaves earlier PNGs written
             if self.fail_after_images is not None and self.images_drawn >= self.fail_after_images:
                 raise RuntimeError("Simulated mock generation failure")
@@ -716,7 +732,8 @@ class MockBackend(_BatchedBackend):
         if source is None:
             image = Image.new("RGB", (req.width, req.height), color)
         else:
-            image = Image.blend(source, Image.new("RGB", source.size, color), req.strength * 0.6)
+            noise = plan_img2img(req, self.family).noise
+            image = Image.blend(source, Image.new("RGB", source.size, color), noise * 0.6)
         # No batch index: like the real backend, an image depends only on seed/prompt/mode.
         text = f"MOCK {self.family.upper()} · {req.mode}\nseed {spec.seed}"
         font = ImageFont.load_default(size=max(12, req.width // 24))
@@ -749,12 +766,12 @@ def configure_cuda_allocator() -> None:
     os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 
-def make_scheduler(sampler: str, base_config: Any) -> Any:
+def make_scheduler(sampler: str, base_config: Any, **extra: Any) -> Any:
     """Build a fresh scheduler for ``sampler`` from the checkpoint's scheduler config."""
     import diffusers
 
     class_name, overrides = SAMPLER_SCHEDULERS[sampler]
-    return getattr(diffusers, class_name).from_config(base_config, **overrides)
+    return getattr(diffusers, class_name).from_config(base_config, **overrides, **extra)
 
 
 class DiffusersBackend(_BatchedBackend):
@@ -1008,7 +1025,11 @@ class DiffusersBackend(_BatchedBackend):
         from src.prompting import encode_prompt_batch
 
         pipe = self.txt2img if source is None else self.img2img
-        pipe.scheduler = make_scheduler(req.sampler, self.base_scheduler_config)
+        plan = plan_img2img(req, self.family) if source is not None else None
+        # Evenly spaced timesteps make every SD sampler's full noise range reachable at any
+        # step count; txt2img keeps the checkpoint's own spacing.
+        spacing = {"timestep_spacing": "linspace"} if plan and plan.schedule_steps else {}
+        pipe.scheduler = make_scheduler(req.sampler, self.base_scheduler_config, **spacing)
         prompts = [spec.prompt for spec in batch]
         negatives = [spec.negative_prompt for spec in batch]
         if self.spec.prompt_weights:
@@ -1034,11 +1055,15 @@ class DiffusersBackend(_BatchedBackend):
         )
         if source is None:
             call_kwargs.update(width=req.width, height=req.height)
-        elif self.spec.continuous_strength:
+        elif plan.sigmas:
             # Strength 1 keeps every step; the custom schedule starts at the chosen noise level.
-            sigmas = img2img_sigmas(req.steps, req.strength)
-            call_kwargs.update(image=[source] * len(batch), strength=1.0, sigmas=sigmas)
+            call_kwargs.update(image=[source] * len(batch), strength=1.0, sigmas=plan.sigmas)
         else:
-            call_kwargs.update(image=[source] * len(batch), strength=req.strength)
+            # Diffusers runs the last int(length * strength) steps; + 0.5 guards the rounding.
+            length = plan.schedule_steps
+            strength = min(1.0, (req.steps + 0.5) / length)
+            call_kwargs.update(
+                image=[source] * len(batch), strength=strength, num_inference_steps=length
+            )
         with torch.inference_mode():
             return pipe(**call_kwargs).images

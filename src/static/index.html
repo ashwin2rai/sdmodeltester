@@ -122,6 +122,13 @@
   .knobs label { display: block; font-size: 0.78rem; color: var(--muted); margin-bottom: 6px; }
   .knobs .disabled label { opacity: 0.5; }
   .seed-row { display: flex; gap: 6px; }
+  .knobs .wide { grid-column: 1 / -1; }
+  .influence-row { display: flex; gap: 12px; align-items: center; }
+  .influence-row input[type=range] { flex: 1; min-width: 0; accent-color: var(--busy); }
+  .influence-row input[type=number] { flex: 0 0 84px; width: 84px; }
+  .knobs .disabled .influence-row, .knobs .disabled .influence-note { opacity: 0.45; }
+  #influence-label { color: var(--text); font-weight: 600; }
+  .influence-note { margin-top: 6px; font-size: 0.78rem; color: var(--muted); }
 
   button { font-family: inherit; cursor: pointer; }
   button:disabled { cursor: default; opacity: 0.5; }
@@ -291,9 +298,14 @@
         <label for="images">Images</label>
         <input type="number" id="images" min="1" max="10" step="1">
       </div>
-      <div id="strength-field">
-        <label for="strength">Strength <span id="strength-note">(img2img only)</span></label>
-        <input type="number" id="strength" min="0.01" max="1" step="0.01">
+      <div class="wide" id="influence-field">
+        <label for="influence">Image influence: <span id="influence-label"></span> <span id="influence-mode">(img2img only)</span></label>
+        <div class="influence-row">
+          <input type="range" id="influence" min="0.1" max="10" step="0.1" list="influence-ticks" title="Left: almost ignore the input image. Right: keep it almost unchanged.">
+          <input type="number" id="influence-number" min="0.1" max="10" step="0.1" aria-label="Image influence number">
+          <datalist id="influence-ticks"></datalist>
+        </div>
+        <div class="influence-note" id="influence-note"></div>
       </div>
     </div>
   </section>
@@ -384,6 +396,10 @@ let latestJob = null;
 let selectedIndex = 0;
 let selectedOutput = null;  // previous output chosen in the band
 let offline = false;
+let wantedInfluence = 5;    // what the user asked for; the controls show the nearest setting
+let influenceOptions = null;  // settings available at the current sampler and steps
+let influenceRequest = 0;
+let imageMode = false;
 
 async function api(path, options) {
   const res = await fetch(path, options);
@@ -450,7 +466,7 @@ function applyDefaults() {
   $('cfg').value = d.guidance_scale;
   $('seed').value = d.seed;
   $('images').value = d.num_images;
-  $('strength').value = d.strength;
+  wantedInfluence = d.influence;
   const sampler = $('sampler');
   sampler.replaceChildren();
   for (const s of config.samplers) {
@@ -460,6 +476,7 @@ function applyDefaults() {
     sampler.appendChild(opt);
   }
   sampler.value = d.sampler;
+  refreshInfluence();
   $('model-info').textContent = `${config.model_family.toUpperCase()} · ${config.model_name}`;
   updateGenerateLabel();
 }
@@ -480,9 +497,61 @@ function updateImageMode() {
     thumb.removeAttribute('src');
     thumb.classList.remove('visible');
   }
-  $('strength').disabled = !name;
-  $('strength-field').classList.toggle('disabled', !name);
-  $('strength-note').textContent = name ? '' : '(img2img only)';
+  $('influence').disabled = $('influence-number').disabled = !name;
+  $('influence-field').classList.toggle('disabled', !name);
+  $('influence-mode').textContent = name ? '' : '(img2img only)';
+  if (config && imageMode !== Boolean(name)) {
+    // Switch to the mode's default step count unless the user changed it.
+    const d = config.defaults;
+    const [from, to] = name ? [d.steps, d.img2img_steps] : [d.img2img_steps, d.steps];
+    if (Number($('steps').value) === from) $('steps').value = to;
+    imageMode = Boolean(name);
+    refreshInfluence();
+  }
+}
+
+// --- image influence ----------------------------------------------------------------
+
+function nearestInfluence(value) {
+  const settings = influenceOptions && influenceOptions.settings;
+  if (!settings) return value;  // every value exists
+  return settings.reduce((a, b) => (Math.abs(b - value) < Math.abs(a - value) ? b : a));
+}
+
+function setInfluence(value) {
+  if (Number.isFinite(value)) wantedInfluence = Math.min(Math.max(value, 0.1), 10);
+  showInfluence();
+}
+
+function showInfluence() {
+  const value = nearestInfluence(wantedInfluence);
+  $('influence').value = value;
+  $('influence-number').value = value;
+  const band = config.influence_labels.find((l) => l.below === null || value < l.below);
+  $('influence-label').textContent = band.label;
+  if (!influenceOptions) return;
+  const unfinished = influenceOptions.few_steps && value < 6;
+  $('influence-note').textContent = influenceOptions.control
+    + (unfinished ? ' · may look unfinished, try more steps' : '');
+}
+
+async function refreshInfluence() {
+  const query = new URLSearchParams({ steps: $('steps').value, sampler: $('sampler').value });
+  const id = ++influenceRequest;
+  let options;
+  try {
+    options = await api(`api/influence?${query}`);
+  } catch (e) {
+    return;  // e.g. the steps box is empty mid-edit: keep the last known settings
+  }
+  if (id !== influenceRequest) return;  // a newer request is on its way
+  influenceOptions = options;
+  $('influence-ticks').replaceChildren(...(options.coarse ? options.settings : []).map((v) => {
+    const tick = document.createElement('option');
+    tick.value = v;
+    return tick;
+  }));
+  showInfluence();
 }
 
 async function refreshInputs(select) {
@@ -674,6 +743,10 @@ async function poll() {
 $('prompt').addEventListener('input', (e) => { $('prompt-count').textContent = e.target.value.length; });
 $('negative-prompt').addEventListener('input', (e) => { $('negative-count').textContent = e.target.value.length; });
 $('images').addEventListener('input', updateGenerateLabel);
+$('steps').addEventListener('input', refreshInfluence);
+$('sampler').addEventListener('change', refreshInfluence);
+$('influence').addEventListener('input', (e) => setInfluence(parseFloat(e.target.value)));
+$('influence-number').addEventListener('change', (e) => setInfluence(parseFloat(e.target.value)));
 $('image-select').addEventListener('change', () => { storageSet($('image-select').value); updateImageMode(); });
 
 $('randomize-seed').addEventListener('click', () => {
@@ -716,7 +789,7 @@ $('generate-btn').addEventListener('click', async () => {
     seed: readNumber('seed', (v) => parseInt(v, 10)),
     num_images: readNumber('images', (v) => parseInt(v, 10)),
     input_image: inputImage,
-    strength: inputImage ? readNumber('strength', parseFloat) : null,
+    influence: inputImage ? readNumber('influence-number', parseFloat) : null,
   };
   try {
     await api('api/queue', {

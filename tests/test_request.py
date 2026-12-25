@@ -14,11 +14,9 @@ from src.backend import (
     ValidationError,
     check_family,
     collision_safe_path,
-    denoising_steps,
-    img2img_sigmas,
-    min_img2img_steps,
     normalize_request,
     output_filename,
+    plan_img2img,
     resolve_job,
     round_dimension,
     validate_request,
@@ -29,7 +27,7 @@ from tests.test_seeds import make_request
 
 def test_valid_request_passes():
     validate_request(make_request(), "sd15")
-    validate_request(make_request(input_image=Path("x.png"), strength=0.6), "sd15")
+    validate_request(make_request(input_image=Path("x.png"), influence=5), "sd15")
 
 
 def test_family_defaults():
@@ -38,7 +36,7 @@ def test_family_defaults():
     assert d["sdxl"].width == 1024 and d["sdxl"].guidance_scale == 5.0
     assert d["zimage"].steps == 9 and d["zimage"].guidance_scale == 0
     assert d["zimage-base"].steps == 28 and d["zimage-base"].guidance_scale == 4.0
-    assert d["zimage-base"].strength == 0.45  # shift 6: same start noise as Turbo at 0.6
+    assert {defaults.influence for defaults in d.values()} == {5.0}
     for family, defaults in d.items():
         validate_request(
             make_request(
@@ -85,11 +83,12 @@ def test_check_family():
         {"prompt": "a {red | } cat"},
         {"negative_prompt": "{x}"},
         {"prompt": "x" * 5000},
-        {"strength": 0.5},  # strength without input image
-        {"input_image": Path("x.png")},  # img2img without strength
-        {"input_image": Path("x.png"), "strength": 0},
-        {"input_image": Path("x.png"), "strength": 1.5},
-        {"input_image": Path("x.png"), "strength": 0.001},  # would need > MAX_STEPS
+        {"influence": 5},  # influence without input image
+        {"input_image": Path("x.png")},  # img2img without influence
+        {"input_image": Path("x.png"), "influence": 0},
+        {"input_image": Path("x.png"), "influence": 10.5},
+        {"input_image": Path("x.png"), "influence": float("nan")},
+        {"input_image": Path("x.png"), "influence": "5"},
     ],
 )
 def test_invalid_requests_rejected(overrides):
@@ -117,41 +116,21 @@ def test_valid_request_has_no_corrections():
     assert normalize_request(req, "sd15") == (req, ())
 
 
-@pytest.mark.parametrize(
-    ("steps", "strength", "expected_steps"),
-    [(5, 0.1, 10), (1, 0.5, 2), (2, 0.3, 4), (1, 0.7, 2), (3, 0.01, 100)],
-)
-def test_img2img_steps_raised_to_one_denoising_step(steps, strength, expected_steps):
-    job = resolve_job(
-        make_request(input_image=Path("x.png"), strength=strength, steps=steps), family="sd15"
-    )
-    assert job.request.steps == expected_steps
-    assert int(job.request.steps * job.request.strength) == 1
-    assert job.corrections and "steps raised" in job.corrections[0]
-
-
-def test_img2img_steps_untouched_when_sufficient():
-    job = resolve_job(
-        make_request(input_image=Path("x.png"), strength=0.6, steps=25), family="sd15"
-    )
-    assert job.request.steps == 25
-    assert job.corrections == ()
+def test_sd_img2img_needs_two_steps():
+    one = make_request(input_image=Path("x.png"), influence=5, steps=1)
+    job = resolve_job(one, family="sd15")
+    assert job.request.steps == 2 and "steps raised" in job.corrections[0]
+    two = resolve_job(replace(one, steps=2), family="sd15")
+    assert two.request.steps == 2 and two.corrections == ()
 
 
 def test_txt2img_low_steps_untouched():
     assert resolve_job(make_request(steps=1), family="sd15").request.steps == 1
 
 
-@pytest.mark.parametrize("strength", [0.1, 0.3, 0.7, 0.07, 0.013, 1 / 3, 0.29, 0.57])
-def test_min_img2img_steps_is_minimal(strength):
-    steps = min_img2img_steps(strength)
-    assert int(steps * strength) >= 1
-    assert steps == 1 or int((steps - 1) * strength) < 1
-
-
 def test_mode():
     assert make_request().mode == "txt2img"
-    assert make_request(input_image=Path("x.png"), strength=0.6).mode == "img2img"
+    assert make_request(input_image=Path("x.png"), influence=5).mode == "img2img"
 
 
 def test_output_filename_format():
@@ -307,21 +286,12 @@ def test_zimage_weight_format_rejects_non_safetensors(tmp_path):
         zimage_weight_format(bad)
 
 
-def test_zimage_img2img_strength_is_continuous():
-    # Low strength at few steps is valid as-is: every step runs from a lower noise level.
-    job = resolve_job(
-        zimage_request(input_image=Path("x.png"), strength=0.1, steps=4), family="zimage"
-    )
-    assert job.request.steps == 4
-    assert not any("steps" in note for note in job.corrections)
-    assert denoising_steps(job.request, "zimage") == 4
-    sd = make_request(input_image=Path("x.png"), strength=0.6, steps=25)
-    assert denoising_steps(sd, "sdxl") == 15
-
-
-def test_img2img_sigmas_start_at_strength():
-    assert img2img_sigmas(4, 0.8) == pytest.approx([0.8, 0.6, 0.4, 0.2])
-    assert img2img_sigmas(9, 1.0) == pytest.approx(
-        [1 - i / 9 for i in range(9)]
-    )  # Diffusers default
-    assert img2img_sigmas(4, 0.85)[0] > img2img_sigmas(4, 0.8)[0]  # no snapping between values
+def test_zimage_img2img_reaches_any_level_at_any_step_count():
+    for steps in (1, 4, 28):
+        req = zimage_request(input_image=Path("x.png"), influence=2.5, steps=steps)
+        assert resolve_job(req, family="zimage").request.steps == steps
+        for family, shift in (("zimage", 3), ("zimage-base", 6)):
+            plan = plan_img2img(req, family)
+            start = plan.sigmas[0]
+            assert len(plan.sigmas) == steps and plan.noise == pytest.approx(0.93)
+            assert shift * start / (1 + (shift - 1) * start) == pytest.approx(0.93)

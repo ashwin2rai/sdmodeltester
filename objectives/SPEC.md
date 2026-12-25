@@ -61,7 +61,8 @@ generation database, sidecar JSON, prompt metadata in PNGs, family auto-detectio
 | size | 512×512 | 1024×1024 |
 | steps / CFG | 25 / 7.5 | 25 / 5.0 |
 | sampler | DPM++ 2M SDE Karras | DPM++ 2M SDE Karras |
-| seed / images / strength | −1 / 1 / 0.60 | −1 / 1 / 0.60 |
+| seed / images | −1 / 1 | −1 / 1 |
+| img2img steps / influence | 15 / 5 | 15 / 5 |
 
 Hidden in V1: clip skip (None), SDXL second prompts (reuse main), SDXL size conditioning
 (pipeline defaults), refiner, offload, VAE slicing/tiling.
@@ -92,29 +93,25 @@ argument, which defaults to float32 — img2img is always built with the pipelin
   single-file converter expects ComfyUI names), non-Z-Image files.
 - img2img is constructed from the loaded components (not `from_pipe`, whose dtype cast would
   undo FP8 storage).
-- **Continuous img2img strength (owner, 2026-11-12)**: Diffusers' `int(steps × strength)`
-  truncation snaps strength to `steps` levels, and the shift-3 schedule crowds them near pure
-  noise: at 4 steps everything above 0.75 was pure noise (image ignored), 0.5–0.75 identical.
-  Instead the backend passes custom sigmas `linspace(strength, strength/steps, steps)` (shifted
-  by the scheduler, so the run starts at `3s/(1+2s)` noise) with pipeline strength 1: every
-  requested step runs and strength is continuous (0.75 → 90% noise, 0.85 → 94%, 0.9 → 96%,
-  0.95 → 98%). No step raising for low strength. UI strength step 0.01.
+- **img2img (owner, 2026-11-12)**: Diffusers' `int(steps × strength)` truncation snaps strength to
+  `steps` levels crowded near pure noise. Instead the backend passes custom sigmas
+  `linspace(s, s/steps, steps)` with pipeline strength 1, so every requested step runs and any
+  starting noise is reachable. The level comes from the image influence (§7).
 - Defaults: 1024×1024, **9 steps** (= 8 transformer passes), **CFG 0** (distilled; CFG > 0
-  runs a negative pass), `flow_euler`, strength 0.60. Sizes are multiples of **16**.
+  runs a negative pass), `flow_euler`. Sizes are multiples of **16**.
 - L4 estimate (unverified): BF16 ≈ 19.3 GiB resident, FP8 ≈ 13.5 GiB, ~1 s/step at 1024².
 
 ## 4b. Z-Image base (`zimage-base`, owner 2026-12-21)
 
 - The undistilled Z-Image (Apache 2.0). Everything in §4a applies (same 453-tensor ComfyUI
   layout, checked against the headers of Comfy-Org's `z_image_bf16.safetensors` and
-  `z_image_turbo_bf16.safetensors`; same loader, weight formats, img2img, continuous strength).
+  `z_image_turbo_bf16.safetensors`; same loader, weight formats, img2img).
 - Components come from `Tongyi-MAI/Z-Image`: its text encoder and VAE are byte-identical to
   Turbo's, but its **scheduler uses shift 6** (Turbo 3), so they are not shared (the Hub caches
   per repo: ~7.7 GiB again on first load).
 - Real CFG: `ZImagePipeline` runs a negative pass whenever guidance > 0 (`pos + g·(pos − neg)`),
   so negative prompts work, at ~2× the compute and activation memory per step.
-- Defaults (model card: 28–50 steps, guidance 3–5): 1024², **28 steps**, **CFG 4**, `flow_euler`,
-  **strength 0.45** (shift 6 starts at `6s/(1+5s)` noise: 0.45 → 83%, Turbo's 0.60 → 82%).
+- Defaults (model card: 28–50 steps, guidance 3–5): 1024², **28 steps**, **CFG 4**, `flow_euler`.
 - Shared rules live in `FamilySpec` (`arch="zimage"`, `components`), not in name checks.
 
 
@@ -162,9 +159,15 @@ Order: validate braces → choose alternatives per image → weighted embeddings
 - Limits (backend-enforced): width/height 256–2048, **rounded to the nearest multiple of 8
   first (owner)** (16 for Z-Image), UI step 64; steps 1–150; CFG 0–30; images 1–10; prompt ≤ 4000 chars; seed −1 or
   0..2³²−1 with no wraparound. Corrections are applied silently and logged.
-- **img2img steps (owner)**: Diffusers runs `int(steps × strength)` steps; if that is 0, raise
-  steps to the minimum giving one step (A1111-like) and log it. Strength in (0, 1], ignored for
-  txt2img. Z-Image is the exception (§4a).
+- **Image influence (owner, 2026-12-24)** replaces strength: 0.1 (almost ignore the image) to 10
+  (almost unchanged), default 5, img2img only. Labels: Very low / Low / Balanced / High / Very
+  high (every 2 points). A per-architecture curve in `src/influence.py` maps it to the starting
+  noise `sigma / (1 + sigma)`, comparable across samplers and models; the curves are estimates
+  to tune on real checkpoints. Every requested step runs. SD/SDXL run the last `steps` steps of
+  a longer schedule (linspace timesteps, img2img only), whose whole-number length limits the
+  distinct settings at few steps: the UI snaps to those that exist and shows the largest jump.
+  They need ≥ 2 steps (raised and logged). Z-Image reaches any level. Selecting an image switches
+  an untouched steps box to the img2img default.
 - Input images: EXIF-orient, RGB, resize (LANCZOS) to cover the target, center-crop — never
   stretch. No fit-mode choice.
 - Outputs: PNG only, no prompt/parameter metadata, no sidecars. Name
@@ -203,6 +206,7 @@ new ones (503) and leaves the UI up for diagnosis.
 |---|---|
 | `GET /` | the UI |
 | `GET /api/config` | family, model name, family defaults, samplers |
+| `GET /api/influence?steps=&sampler=` | influence settings that exist there (null = all), control text, few-steps flag |
 | `GET /api/status` | backend state/message/error, queue length, current job (id, status, message, progress), latest completed job (id, outputs, seeds, prompts), inputs/outputs mtimes, log lines after `?log_after=N` |
 | `GET /api/inputs`, `/api/outputs` | newest-first filenames |
 | `GET /inputs/<name>`, `/outputs/<name>` | file (confined to the directory) |
@@ -220,7 +224,7 @@ polling, relative URLs (proxy-safe), `textContent` only for user/server strings.
 
 Sections: input image (None = text-to-image by default, upload, thumbnail, remembered for the
 session); positive and negative prompts with a syntax hint; knobs (width, height, steps, CFG,
-sampler, seed + randomize, images, strength only for img2img); Generate (usable while loading)
+sampler, seed + randomize, images, and for img2img the influence slider + number (§7)); Generate (usable while loading)
 with queue count and Clear queue; latest result (one large image that opens the PNG,
 horizontal thumbnail strip, seed + resolved prompt); progress bar; generation log (server lines,
 last ~100); previous outputs (**(owner)** a scrolling band of all output thumbnails, newest first — click to preview, reuse as input); danger
@@ -231,7 +235,7 @@ zone (confirm, then clear all).
 `python -m src.cli`: exit codes 0 ok / 1 runtime failure / 2 usage. `--model-family` is
 required (no auto); real mode needs an existing `.safetensors` `--model`; `--mock` works
 everywhere without torch.
-- `doctor [--mock] [--compile-check]`: Python, torch, CUDA, GPU/VRAM (warn if not L4), FP16 CUDA
+- `doctor [--mock] [--compile-check]`: Python, torch, CUDA, GPU/VRAM (warn if not L4 or T4), FP16 CUDA
   tensor, SDPA, channels_last, torch.compile (+ smoke test), diffusers/transformers/accelerate/
   safetensors, allocator setting, family and checkpoint. Fails only on what the command needs.
 - `generate`: unset knobs from family defaults; output paths on stdout, progress on stderr.
