@@ -301,9 +301,8 @@
       <div class="wide" id="influence-field">
         <label for="influence">Image influence: <span id="influence-label"></span> <span id="influence-mode">(img2img only)</span></label>
         <div class="influence-row">
-          <input type="range" id="influence" min="0.1" max="10" step="0.1" list="influence-ticks" title="Left: almost ignore the input image. Right: keep it almost unchanged.">
+          <input type="range" id="influence" min="0.1" max="10" step="0.1" title="Left: almost ignore the input image. Right: keep it almost unchanged.">
           <input type="number" id="influence-number" min="0.1" max="10" step="0.1" aria-label="Image influence number">
-          <datalist id="influence-ticks"></datalist>
         </div>
         <div class="influence-note" id="influence-note"></div>
       </div>
@@ -396,9 +395,6 @@ let latestJob = null;
 let selectedIndex = 0;
 let selectedOutput = null;  // previous output chosen in the band
 let offline = false;
-let wantedInfluence = 5;    // what the user asked for; the controls show the nearest setting
-let influenceOptions = null;  // settings available at the current sampler and steps
-let influenceRequest = 0;
 let imageMode = false;
 
 async function api(path, options) {
@@ -466,7 +462,7 @@ function applyDefaults() {
   $('cfg').value = d.guidance_scale;
   $('seed').value = d.seed;
   $('images').value = d.num_images;
-  wantedInfluence = d.influence;
+  setInfluence(d.influence);
   const sampler = $('sampler');
   sampler.replaceChildren();
   for (const s of config.samplers) {
@@ -476,7 +472,6 @@ function applyDefaults() {
     sampler.appendChild(opt);
   }
   sampler.value = d.sampler;
-  refreshInfluence();
   $('model-info').textContent = `${config.model_family.toUpperCase()} · ${config.model_name}`;
   updateGenerateLabel();
 }
@@ -506,52 +501,26 @@ function updateImageMode() {
     const [from, to] = name ? [d.steps, d.img2img_steps] : [d.img2img_steps, d.steps];
     if (Number($('steps').value) === from) $('steps').value = to;
     imageMode = Boolean(name);
-    refreshInfluence();
+    showInfluence();
   }
 }
 
 // --- image influence ----------------------------------------------------------------
 
-function nearestInfluence(value) {
-  const settings = influenceOptions && influenceOptions.settings;
-  if (!settings) return value;  // every value exists
-  return settings.reduce((a, b) => (Math.abs(b - value) < Math.abs(a - value) ? b : a));
-}
-
 function setInfluence(value) {
-  if (Number.isFinite(value)) wantedInfluence = Math.min(Math.max(value, 0.1), 10);
+  if (!Number.isFinite(value)) value = Number($('influence').value);  // e.g. an emptied box
+  $('influence').value = $('influence-number').value = Math.min(Math.max(value, 0.1), 10);
   showInfluence();
 }
 
 function showInfluence() {
-  const value = nearestInfluence(wantedInfluence);
-  $('influence').value = value;
-  $('influence-number').value = value;
+  const value = Number($('influence-number').value);
   const band = config.influence_labels.find((l) => l.below === null || value < l.below);
   $('influence-label').textContent = band.label;
-  if (!influenceOptions) return;
-  const unfinished = influenceOptions.few_steps && value < 6;
-  $('influence-note').textContent = influenceOptions.control
-    + (unfinished ? ' · may look unfinished, try more steps' : '');
-}
-
-async function refreshInfluence() {
-  const query = new URLSearchParams({ steps: $('steps').value, sampler: $('sampler').value });
-  const id = ++influenceRequest;
-  let options;
-  try {
-    options = await api(`api/influence?${query}`);
-  } catch (e) {
-    return;  // e.g. the steps box is empty mid-edit: keep the last known settings
-  }
-  if (id !== influenceRequest) return;  // a newer request is on its way
-  influenceOptions = options;
-  $('influence-ticks').replaceChildren(...(options.coarse ? options.settings : []).map((v) => {
-    const tick = document.createElement('option');
-    tick.value = v;
-    return tick;
-  }));
-  showInfluence();
+  const steps = Number($('steps').value);
+  // From 9 up the image changes so little that few steps are enough.
+  $('influence-note').textContent = steps && steps < config.few_steps && value < 9
+    ? `${steps} step${steps === 1 ? '' : 's'}: may look unfinished, try more steps` : '';
 }
 
 async function refreshInputs(select) {
@@ -743,8 +712,7 @@ async function poll() {
 $('prompt').addEventListener('input', (e) => { $('prompt-count').textContent = e.target.value.length; });
 $('negative-prompt').addEventListener('input', (e) => { $('negative-count').textContent = e.target.value.length; });
 $('images').addEventListener('input', updateGenerateLabel);
-$('steps').addEventListener('input', refreshInfluence);
-$('sampler').addEventListener('change', refreshInfluence);
+$('steps').addEventListener('input', showInfluence);
 $('influence').addEventListener('input', (e) => setInfluence(parseFloat(e.target.value)));
 $('influence-number').addEventListener('change', (e) => setInfluence(parseFloat(e.target.value)));
 $('image-select').addEventListener('change', () => { storageSet($('image-select').value); updateImageMode(); });

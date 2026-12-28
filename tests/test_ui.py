@@ -177,11 +177,10 @@ def test_img2img_upload_influence_and_session_persistence(page, live, tmp_path):
     assert text(page, "#image-hint") == "photo.png selected · image-to-image"
     assert page.is_enabled("#influence")
     assert page.input_value("#steps") == "15"  # img2img default
-    wait_for_note(page, "15 steps")
     assert text(page, "#influence-label") == "Balanced"
     generate(page, "restyle")
     wait_for_job(page, 1)
-    assert live.state.latest_completed.job.request.influence == pytest.approx(5, abs=0.5)
+    assert live.state.latest_completed.job.request.influence == 5
     page.reload()
     page.wait_for_function("document.getElementById('image-select').value === 'photo.png'")
     page.select_option("#image-select", "")
@@ -189,29 +188,20 @@ def test_img2img_upload_influence_and_session_persistence(page, live, tmp_path):
     assert page.input_value("#steps") == "25"  # back to the txt2img default
 
 
-def wait_for_note(page, start):
-    page.wait_for_function(
-        f"document.getElementById('influence-note').textContent.startsWith({start!r})"
-    )
-
-
 def test_influence_slider_number_and_steps(page, live, tmp_path):
     open_ready(page, live)
     page.set_input_files("#upload-file", str(png_file(tmp_path)))
     page.wait_for_function("document.getElementById('image-select').value === 'photo.png'")
     page.fill("#steps", "50")
-    wait_for_note(page, "50 steps: fine control")
-    page.fill("#influence-number", "7.3")
+    page.fill("#influence-number", "7.35")
     page.dispatch_event("#influence-number", "change")
-    exact = float(page.input_value("#influence-number"))
-    assert exact == pytest.approx(7.3, abs=0.15) and text(page, "#influence-label") == "High"
-    assert float(page.input_value("#influence")) == exact
-
-    page.fill("#steps", "4")  # few settings: both controls snap to one that exists
-    wait_for_note(page, "4 steps: coarse control")
-    settings = page.evaluate("influenceOptions.settings")
-    assert float(page.input_value("#influence-number")) in settings
+    assert page.input_value("#influence-number") == "7.35"  # kept as typed at any step count
+    assert text(page, "#influence-label") == "High" and text(page, "#influence-note") == ""
+    page.fill("#steps", "4")
+    assert page.input_value("#influence-number") == "7.35"
+    assert "may look unfinished" in text(page, "#influence-note")
     page.fill("#influence", "0.1")
+    assert page.input_value("#influence-number") == "0.1"
     assert text(page, "#influence-label") == "Very low"
     assert "may look unfinished" in text(page, "#influence-note")
     page.fill("#influence-number", "99")

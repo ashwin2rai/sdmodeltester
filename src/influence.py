@@ -4,31 +4,33 @@ An influence value maps, through a per-family curve, to the share of noise the r
 from: ``sigma / (1 + sigma)``, which means the same thing for every sampler and model type.
 Every requested step then runs from that level (SPEC §7).
 
-- Flow matching (Z-Image) accepts any starting level (custom sigmas).
-- The SD samplers don't all accept custom sigmas, so the backend runs the last ``steps`` steps
-  of a longer schedule. Its length is a whole number, so few steps means few distinct settings.
+- Flow matching (Z-Image) gets custom sigmas.
+- The SD samplers don't all accept custom sigmas, so the backend cuts the training schedule off
+  at the wanted level instead: every sampler then starts there, at any step count.
 """
 
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from functools import lru_cache
 
 MIN_INFLUENCE, MAX_INFLUENCE = 0.1, 10.0
-# One step from the end of an SD schedule is always almost noise-free, whatever its length.
+# A one-step SD schedule (linspace timesteps) is always almost noise-free.
 MIN_SD_STEPS = 2
 
 # (upper bound, label); the same for every family, the curves below make them comparable.
 LABELS = ((2, "Very low"), (4, "Low"), (6, "Balanced"), (8, "High"), (math.inf, "Very high"))
 
-# Starting noise at each influence in CURVE_POINTS, linear in between. Best estimates, to be
-# tuned by eye on real checkpoints. SDXL and Z-Image keep more of an image at the same noise
-# than SD 1.5 (more pixels), so they need more. SD schedules can't start above ~94%.
-CURVE_POINTS = (0.1, 2.5, 5.0, 7.5, 10.0)
+# Starting noise at each influence in CURVE_POINTS, linear in between. Deliberately uneven: the
+# useful range (chosen by the owner on SDXL; assumed for the others) fills 0.5-8, and 8-10 runs
+# quickly through the rest, up to an almost unchanged image. SDXL and Z-Image keep more of an
+# image at the same noise than SD 1.5 (more pixels), so they need more. SD tops out at ~94%.
+CURVE_POINTS = (0.1, 0.5, 8.0, 9.0, 10.0)
 CURVES: dict[str, tuple[float, ...]] = {  # by architecture
-    "sd15": (0.935, 0.82, 0.67, 0.45, 0.15),
-    "sdxl": (0.935, 0.86, 0.74, 0.54, 0.18),
-    "zimage": (0.995, 0.93, 0.82, 0.62, 0.22),
+    "sd15": (0.935, 0.928, 0.805, 0.67, 0.15),
+    "sdxl": (0.935, 0.930, 0.848, 0.74, 0.18),
+    "zimage": (0.995, 0.991, 0.919, 0.82, 0.22),
 }
 
 
@@ -48,10 +50,6 @@ def _interpolate(x: float, xs: tuple[float, ...], ys: tuple[float, ...]) -> floa
 
 def noise_for(arch: str, influence: float) -> float:
     return _interpolate(influence, CURVE_POINTS, CURVES[arch])
-
-
-def influence_for(arch: str, noise: float) -> float:
-    return _interpolate(noise, CURVES[arch][::-1], CURVE_POINTS[::-1])
 
 
 # ---------------------------------------------------------------------------
@@ -82,39 +80,13 @@ def _training_sigmas() -> list[float]:
     return sigmas
 
 
-def sd_start_noise(sampler: str, steps: int, length: int) -> float:
-    """Noise at which the last ``steps`` steps of a ``length``-step schedule start (linspace
-    timesteps; Karras sampler IDs end in ``_karras``)."""
+def sd_train_steps(noise: float) -> int:
+    """How many training timesteps to keep so that the last one is closest to ``noise``."""
     sigmas = _training_sigmas()
-    position = (steps - 1) / (length - 1)  # 1 = start of the schedule, 0 = its last step
-    if sampler.endswith("_karras"):
-        low, high = sigmas[0] ** (1 / 7), sigmas[-1] ** (1 / 7)
-        sigma = (low + (high - low) * position) ** 7
-    else:
-        i = min(int(999 * position), 998)
-        sigma = sigmas[i] + (sigmas[i + 1] - sigmas[i]) * (999 * position - i)
+    i = bisect_left(sigmas, noise / (1 - noise))
+    return min((i, i + 1), key=lambda n: abs(sd_start_noise(n) - noise) if 0 < n <= 1000 else 1)
+
+
+def sd_start_noise(train_steps: int) -> float:
+    sigma = _training_sigmas()[train_steps - 1]
     return sigma / (1 + sigma)
-
-
-def sd_schedule_length(sampler: str, steps: int, noise: float) -> int:
-    """Schedule length (>= ``steps``) whose last ``steps`` steps start closest to ``noise``."""
-    low, high = steps, steps + 1
-    while sd_start_noise(sampler, steps, high) > noise:  # noise falls as the length grows
-        low, high = high, high * 2
-    while high - low > 1:
-        mid = (low + high) // 2
-        if sd_start_noise(sampler, steps, mid) > noise:
-            low = mid
-        else:
-            high = mid
-    return min((low, high), key=lambda n: abs(sd_start_noise(sampler, steps, n) - noise))
-
-
-@lru_cache(maxsize=256)
-def sd_settings(arch: str, sampler: str, steps: int) -> tuple[float, ...]:
-    """The distinct influence values (to 0.1) that really exist at this step count."""
-    found = set()
-    for tenth in range(1, 101):
-        length = sd_schedule_length(sampler, steps, noise_for(arch, tenth / 10))
-        found.add(round(influence_for(arch, sd_start_noise(sampler, steps, length)), 1))
-    return tuple(sorted(found))

@@ -37,7 +37,6 @@ from src.backend import (
     ValidationError,
     collision_safe_path,
     describe_request,
-    influence_options,
     resolve_job,
 )
 from src.influence import LABELS as INFLUENCE_LABELS
@@ -459,6 +458,7 @@ def create_app(state: ServerState) -> Flask:
                 "model_family": family,
                 "model_name": state.backend.model_name,
                 "defaults": dataclasses.asdict(FAMILIES[family].defaults),
+                "few_steps": FAMILIES[family].few_steps,
                 "influence_labels": [  # null: no upper bound (JSON has no infinity)
                     {"below": upper if math.isfinite(upper) else None, "label": name}
                     for upper, name in INFLUENCE_LABELS
@@ -468,14 +468,6 @@ def create_app(state: ServerState) -> Flask:
                 ],
             }
         )
-
-    @app.get("/api/influence")
-    def influence():
-        try:
-            steps = int(request.args.get("steps", ""))
-            return jsonify(influence_options(family, request.args.get("sampler", ""), steps))
-        except ValueError as exc:  # incl. ValidationError
-            return _error(str(exc), 400)
 
     @app.get("/api/status")
     def status():

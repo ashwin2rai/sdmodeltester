@@ -162,11 +162,12 @@ Order: validate braces → choose alternatives per image → weighted embeddings
 - **Image influence (owner, 2026-12-24)** replaces strength: 0.1 (almost ignore the image) to 10
   (almost unchanged), default 5, img2img only. Labels: Very low / Low / Balanced / High / Very
   high (every 2 points). A per-architecture curve in `src/influence.py` maps it to the starting
-  noise `sigma / (1 + sigma)`, comparable across samplers and models; the curves are estimates
-  to tune on real checkpoints. Every requested step runs. SD/SDXL run the last `steps` steps of
-  a longer schedule (linspace timesteps, img2img only), whose whole-number length limits the
-  distinct settings at few steps: the UI snaps to those that exist and shows the largest jump.
-  They need ≥ 2 steps (raised and logged). Z-Image reaches any level. Selecting an image switches
+  noise `sigma / (1 + sigma)`, comparable across samplers and models. **(owner, 2026-12-28)** The
+  curve is uneven: the range useful for exploring on SDXL (93% to 85% noise) fills 0.5–8, and
+  8–10 covers the rest; SD 1.5 and Z-Image follow the same shape, untested. Every requested step
+  runs, and every slider position is a distinct setting: SD/SDXL cut the training noise schedule
+  off at the wanted level (linspace timesteps, img2img only), Z-Image uses custom sigmas. SD/SDXL
+  need ≥ 2 steps (raised and logged). Z-Image reaches any level. Selecting an image switches
   an untouched steps box to the img2img default.
 - Input images: EXIF-orient, RGB, resize (LANCZOS) to cover the target, center-crop — never
   stretch. No fit-mode choice.
@@ -205,8 +206,7 @@ new ones (503) and leaves the UI up for diagnosis.
 | Endpoint | Behaviour |
 |---|---|
 | `GET /` | the UI |
-| `GET /api/config` | family, model name, family defaults, samplers |
-| `GET /api/influence?steps=&sampler=` | influence settings that exist there (null = all), control text, few-steps flag |
+| `GET /api/config` | family, model name, family defaults, samplers, influence labels, few-steps limit |
 | `GET /api/status` | backend state/message/error, queue length, current job (id, status, message, progress), latest completed job (id, outputs, seeds, prompts), inputs/outputs mtimes, log lines after `?log_after=N` |
 | `GET /api/inputs`, `/api/outputs` | newest-first filenames |
 | `GET /inputs/<name>`, `/outputs/<name>` | file (confined to the directory) |

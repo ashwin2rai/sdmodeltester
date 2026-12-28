@@ -65,10 +65,10 @@ uv run python -m src.cli serve --mock --model-family sdxl --port 8000    # open 
 ### Image influence (image-to-image)
 
 `--influence` / the UI slider goes from 0.1 (almost ignore the input image) to 10 (almost
-unchanged); 5 is balanced. It means roughly the same for every model, sampler and step count.
-Every requested step runs. With few steps SD/SDXL only has a few distinct settings, so the
-slider snaps to them and says how coarse it is; Z-Image is always smooth. The per-model curves
-are estimates: tune `CURVES` in `src/influence.py`.
+unchanged). It is deliberately uneven: 0.5–8 covers the range that is useful for exploring, in
+fine steps, and 8–10 runs quickly through the rest. It means roughly the same for every model,
+sampler and step count, and every requested step runs. Tune the per-model `CURVES` in
+`src/influence.py`.
 
 ### Benchmark (Phase 8, run on the L4)
 

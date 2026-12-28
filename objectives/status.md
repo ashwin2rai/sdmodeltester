@@ -42,6 +42,7 @@ where we are, and what we learned.
 | Image influence slider replacing strength, all families (SPEC §7); `doctor` accepts L4 and T4 | done locally — awaiting owner review; tune curves on real images |
 | Z-Image base family (`zimage-base`, SPEC §4b): tiny-model CPU tests incl. own shift-6 scheduler + CFG | done locally, incl. notebook dropdown + download note; needs Colab (VRAM with CFG) |
 | Small fixes (2026-12-28): negative-prompt note at CFG <= 1 for SD/SDXL (`FamilySpec.cfg_above`), notebook cell 3 checks Z-Image files with `doctor --model`, `doctor` diffusers hint | done locally — awaiting owner review |
+| Influence slider recalibrated + continuous for SD/SDXL (2026-12-28, SPEC §7) | done locally — awaiting owner review; try on SDXL, then Z-Image Turbo |
 
 ## Verified against Colab without a GPU (2026-10-04)
 
@@ -132,7 +133,12 @@ where we are, and what we learned.
   timesteps make the full range (~94% to 15% noise) reachable for all six samplers at any `n`;
   the checkpoints' "leading" spacing capped Euler at ~80% noise at 4 steps. The pure-Python
   schedule maths is checked against the real schedulers in `tests/test_diffusers_cpu.py`.
-- To do on a real GPU (any): one image at influence 1/3/5/7/9 per family, then adjust `CURVES`.
+- Superseded 2026-12-28: whole-number `N` left only ~5 settings in the owner's preferred SDXL range
+  (old influence 0.25–2.75) at 15 steps. The scheduler is now built from the first `T` training
+  betas (`trained_betas`, `num_train_timesteps`) and runs in full (strength 1): the same schedule
+  shape for all six samplers, with ~1 in 1000 precision.
+- Old → new influence for the same SDXL result: 0.25 → 0.5, 1 → 2.6, 2 → 5.5, 2.75 → 8, 5 → 9.
+- To do on a real GPU: confirm on SDXL, check Z-Image Turbo and SD 1.5, then adjust `CURVES`.
 
 ## Implementation notes
 

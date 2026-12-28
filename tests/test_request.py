@@ -298,10 +298,10 @@ def test_zimage_weight_format_rejects_non_safetensors(tmp_path):
 
 def test_zimage_img2img_reaches_any_level_at_any_step_count():
     for steps in (1, 4, 28):
-        req = zimage_request(input_image=Path("x.png"), influence=2.5, steps=steps)
+        req = zimage_request(input_image=Path("x.png"), influence=8, steps=steps)
         assert resolve_job(req, family="zimage").request.steps == steps
         for family, shift in (("zimage", 3), ("zimage-base", 6)):
             plan = plan_img2img(req, family)
             start = plan.sigmas[0]
-            assert len(plan.sigmas) == steps and plan.noise == pytest.approx(0.93)
-            assert shift * start / (1 + (shift - 1) * start) == pytest.approx(0.93)
+            assert len(plan.sigmas) == steps and plan.noise == pytest.approx(0.919)
+            assert shift * start / (1 + (shift - 1) * start) == pytest.approx(0.919)

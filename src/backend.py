@@ -116,7 +116,7 @@ class FamilySpec:
     # The pipeline only runs a negative-prompt pass when guidance is above this.
     cfg_above: float = 1.0
     # Flow-matching scheduler shift (None: noise-prediction model). Any img2img starting noise
-    # level is reachable with custom sigmas; the SD samplers use src/influence.py's schedules.
+    # level is reachable with custom sigmas; the SD samplers get a shortened training schedule.
     flow_shift: float | None = None
     # Below this many steps a strongly changed img2img result may look unfinished.
     few_steps: int = 10
@@ -282,7 +282,7 @@ class Img2ImgPlan:
 
     noise: float  # share of noise at the start, 0..1
     sigmas: list[float] | None = None  # flow matching: custom schedule
-    schedule_steps: int | None = None  # SD samplers: run the last steps of this many
+    train_steps: int | None = None  # SD samplers: keep this many training timesteps
 
 
 def plan_img2img(req: GenerationRequest, family: ModelFamily) -> Img2ImgPlan:
@@ -290,33 +290,8 @@ def plan_img2img(req: GenerationRequest, family: ModelFamily) -> Img2ImgPlan:
     noise = influence.noise_for(spec.arch, req.influence)
     if spec.flow_shift:
         return Img2ImgPlan(noise, sigmas=influence.flow_sigmas(req.steps, noise, spec.flow_shift))
-    length = influence.sd_schedule_length(req.sampler, req.steps, noise)
-    actual = influence.sd_start_noise(req.sampler, req.steps, length)
-    return Img2ImgPlan(actual, schedule_steps=length)
-
-
-def influence_options(family: ModelFamily, sampler: str, steps: int) -> dict[str, Any]:
-    """What the influence slider can do at this sampler and step count (for the UI)."""
-    spec = FAMILIES[family]
-    if sampler not in spec.samplers:
-        raise ValidationError(f"sampler {sampler!r} is not available for {family}")
-    if not 1 <= steps <= MAX_STEPS:
-        raise ValidationError(f"steps must be an integer between 1 and {MAX_STEPS}")
-    if spec.flow_shift:
-        settings, coarse, control = None, False, "smooth control"  # None: every value exists
-    else:
-        steps = max(steps, influence.MIN_SD_STEPS)
-        settings = influence.sd_settings(spec.arch, sampler, steps)
-        jump = round(max(b - a for a, b in zip(settings, settings[1:], strict=False)), 1)
-        coarse = jump >= 1
-        kind = "coarse" if coarse else "medium" if jump > 0.5 else "fine"
-        control = f"{kind} control, jumps of up to {jump}"
-    return {
-        "settings": settings,
-        "coarse": coarse,
-        "control": f"{steps} step{'' if steps == 1 else 's'}: {control}",
-        "few_steps": steps < spec.few_steps,
-    }
+    train_steps = influence.sd_train_steps(noise)
+    return Img2ImgPlan(influence.sd_start_noise(train_steps), train_steps=train_steps)
 
 
 def normalize_request(
@@ -463,7 +438,7 @@ def describe_request(job: ResolvedGenerationJob, family: ModelFamily) -> list[st
     if req.input_image:
         image = (
             f" · influence {req.influence:g} ({influence.label(req.influence)}, "
-            f"starts at {plan_img2img(req, family).noise:.0%} noise)"
+            f"starts at {plan_img2img(req, family).noise:.1%} noise)"
         )
     lines = [
         f"{req.mode} · {SAMPLER_LABELS[req.sampler]} · {req.steps} steps · "
@@ -1030,10 +1005,17 @@ class DiffusersBackend(_BatchedBackend):
 
         pipe = self.txt2img if source is None else self.img2img
         plan = plan_img2img(req, self.family) if source is not None else None
-        # Evenly spaced timesteps make every SD sampler's full noise range reachable at any
-        # step count; txt2img keeps the checkpoint's own spacing.
-        spacing = {"timestep_spacing": "linspace"} if plan and plan.schedule_steps else {}
-        pipe.scheduler = make_scheduler(req.sampler, self.base_scheduler_config, **spacing)
+        pipe.scheduler = make_scheduler(req.sampler, self.base_scheduler_config)
+        if plan and plan.train_steps:
+            # Same noise schedule, cut off at the starting level. Evenly spaced timesteps make
+            # every sampler start exactly there; txt2img keeps the checkpoint's own spacing.
+            pipe.scheduler = make_scheduler(
+                req.sampler,
+                self.base_scheduler_config,
+                timestep_spacing="linspace",
+                trained_betas=pipe.scheduler.betas[: plan.train_steps].tolist(),
+                num_train_timesteps=plan.train_steps,
+            )
         prompts = [spec.prompt for spec in batch]
         negatives = [spec.negative_prompt for spec in batch]
         if self.spec.prompt_weights:
@@ -1058,15 +1040,10 @@ class DiffusersBackend(_BatchedBackend):
         )
         if source is None:
             call_kwargs.update(width=req.width, height=req.height)
-        elif plan.sigmas:
-            # Strength 1 keeps every step; the custom schedule starts at the chosen noise level.
-            call_kwargs.update(image=[source] * len(batch), strength=1.0, sigmas=plan.sigmas)
         else:
-            # Diffusers runs the last int(length * strength) steps; + 0.5 guards the rounding.
-            length = plan.schedule_steps
-            strength = min(1.0, (req.steps + 0.5) / length)
-            call_kwargs.update(
-                image=[source] * len(batch), strength=strength, num_inference_steps=length
-            )
+            # Strength 1 keeps every step; the schedule itself starts at the chosen noise level.
+            call_kwargs.update(image=[source] * len(batch), strength=1.0)
+            if plan.sigmas:
+                call_kwargs["sigmas"] = plan.sigmas
         with torch.inference_mode():
             return pipe(**call_kwargs).images

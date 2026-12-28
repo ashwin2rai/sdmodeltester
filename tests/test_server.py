@@ -251,19 +251,9 @@ def test_influence_ignored_for_txt2img(env):
     assert state.latest_completed.job.request.influence is None
 
 
-def test_influence_options(env):
+def test_influence_config(env):
     _, client, _ = env
-
-    def options(**query):
-        return client.get("/api/influence", query_string=query)
-
-    coarse = options(steps=4, sampler="euler").get_json()
-    assert coarse["control"].startswith("4 steps: coarse control, jumps of up to ")
-    assert coarse["few_steps"] and coarse["settings"][0] < 1 and coarse["settings"][-1] > 9
-    fine = options(steps=50, sampler="euler").get_json()
-    assert len(fine["settings"]) > len(coarse["settings"]) and not fine["few_steps"]
-    for bad in ({}, {"steps": "x"}, {"steps": 0, "sampler": "euler"}, {"steps": 4}):
-        assert options(**bad).status_code == 400
+    assert client.get("/api/config").get_json()["few_steps"] == 10
     labels = client.get("/api/config").get_json()["influence_labels"]
     assert labels[0] == {"below": 2, "label": "Very low"}
     assert labels[-1] == {"below": None, "label": "Very high"}

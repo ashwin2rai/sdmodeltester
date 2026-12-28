@@ -420,7 +420,7 @@ def test_img2img(loaded, tmp_path):
 
 
 @pytest.mark.parametrize("sampler", FAMILIES["sd15"].samplers)
-@pytest.mark.parametrize(("steps", "influence"), [(2, 5), (3, 0.1), (4, 10)])
+@pytest.mark.parametrize(("steps", "influence"), [(2, 5), (3, 0.1), (4, 10), (60, 10)])
 def test_img2img_starts_at_the_planned_noise(loaded, sampler, steps, influence):
     """src/influence.py's schedule maths matches the real scheduler and pipeline."""
     req = tiny_request(input_image=Path("x.png"), influence=influence, steps=steps, sampler=sampler)
@@ -432,11 +432,10 @@ def test_img2img_starts_at_the_planned_noise(loaded, sampler, steps, influence):
     scheduler = loaded.img2img.scheduler
     order = scheduler.order
     plan = plan_img2img(job.request, loaded.family)
-    start = (plan.schedule_steps - steps) * order
-    assert scheduler.begin_index == start
-    sigma = float(scheduler.sigmas[start])
+    assert scheduler.begin_index == 0
+    sigma = float(scheduler.sigmas[0])
     assert sigma / (1 + sigma) == pytest.approx(plan.noise, abs=0.002)
-    assert len(scheduler.timesteps[start:]) == (steps if order == 1 else 2 * steps - 1)
+    assert len(scheduler.timesteps) == (steps if order == 1 else 2 * steps - 1)
     assert seen
 
 
