@@ -386,7 +386,7 @@ def collect_diagnostics(
     if zimage and not mock:
         checks.append(
             _probe("Z-Image pipeline", lambda: importlib.import_module("diffusers").ZImagePipeline,
-                   "fail", "needs diffusers >= 0.36")
+                   "fail", "needs diffusers >= 0.42.1")
         )  # fmt: skip
     if model is not None:
         ok = model.is_file() and model.suffix.lower() == ".safetensors"

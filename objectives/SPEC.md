@@ -74,7 +74,7 @@ argument, which defaults to float32 — img2img is always built with the pipelin
 ## 4a. Z-Image Turbo (`zimage`)
 
 - 6B single-stream DiT + Qwen3-4B text encoder + 16-channel VAE; **BF16** (not FP16);
-  `ZImagePipeline` / `ZImageImg2ImgPipeline` (diffusers ≥ 0.36; Colab has 0.40).
+  `ZImagePipeline` / `ZImageImg2ImgPipeline` (diffusers ≥ 0.42.1, see `requirements-inference.txt`).
 - The `.safetensors` file holds **only the transformer**, in the ComfyUI layout the Comfy-Org
   and community releases use; it is loaded with `ZImageTransformer2DModel.from_single_file`.
   Text encoder, VAE, tokenizer, scheduler and configs come from `Tongyi-MAI/Z-Image-Turbo`
@@ -150,7 +150,7 @@ Order: validate braces → choose alternatives per image → weighted embeddings
 - **Z-Image**: its Qwen3 LLM encoder has no weight syntax, so weights are stripped at enqueue
   (`(red:1.2)` → `red`, logged once per job); dynamic alternatives work as usual. The pipeline
   encodes the plain prompts itself (chat template).
-- A negative prompt at CFG 0 is ignored by every pipeline; enqueue logs a note.
+- A negative prompt is ignored without CFG (SD/SDXL: CFG ≤ 1; Z-Image: CFG 0); enqueue logs a note.
 
 ## 7. Requests, seeds, inputs, outputs
 
@@ -251,7 +251,8 @@ second implementation of anything. Four form cells (+ one optional), plain Pytho
    requirement files on top of Colab's torch, run `doctor` (stop on failure).
 3. **Download** — Hugging Face file links via `hf_hub_download`; Civitai version links
    (`?modelVersionId=` or `/api/download/models/<id>`) with the token as `?token=`; stream to a
-   `.part` file; the result must be a full-size `.safetensors` file with a valid header.
+   `.part` file; the result must be a full-size `.safetensors` file with a valid header. For Z-Image, `doctor --model`
+   then checks the weight format.
    Tokens: the value typed in the notebook, else the Colab Secret of the same name; never
    printed, and errors never echo URLs.
 4. **Start the UI** — `serve` in the background, UI embedded with

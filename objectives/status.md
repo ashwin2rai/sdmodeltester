@@ -4,7 +4,7 @@ Persistent memory for development sessions — read first when resuming, update 
 What the repo must do (incl. all owner decisions) is in `SPEC.md`; this file is how we work,
 where we are, and what we learned.
 
-**Last updated:** 2026-12-24
+**Last updated:** 2026-12-28
 
 ## Working agreement (owner)
 
@@ -41,6 +41,7 @@ where we are, and what we learned.
 | Fix: img2img `from_pipe` upcast SD/SDXL to FP32 (SPEC §4) | done — re-measure SD/SDXL speed/VRAM on Colab |
 | Image influence slider replacing strength, all families (SPEC §7); `doctor` accepts L4 and T4 | done locally — awaiting owner review; tune curves on real images |
 | Z-Image base family (`zimage-base`, SPEC §4b): tiny-model CPU tests incl. own shift-6 scheduler + CFG | done locally, incl. notebook dropdown + download note; needs Colab (VRAM with CFG) |
+| Small fixes (2026-12-28): negative-prompt note at CFG <= 1 for SD/SDXL (`FamilySpec.cfg_above`), notebook cell 3 checks Z-Image files with `doctor --model`, `doctor` diffusers hint | done locally — awaiting owner review |
 
 ## Verified against Colab without a GPU (2026-10-04)
 

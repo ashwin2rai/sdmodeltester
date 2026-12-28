@@ -82,6 +82,7 @@ def test_cells_end_to_end(tmp_path, capsys):
         .replace("cu.install_requirements(REPO_DIR)", "pass  # (test: no pip)")
         .replace('"--model-family", MODEL_FAMILY]', '"--model-family", MODEL_FAMILY, "--mock"]')
     )
+    cells[2] = cells[2].replace("MODEL_FAMILY]", 'MODEL_FAMILY, "--mock"]')
     ns: dict = {}
     outputs = []
 
@@ -108,6 +109,9 @@ def test_cells_end_to_end(tmp_path, capsys):
             ns["MODEL_FAMILY"] = family
             run(3)  # Z-Image families add a note about their background download
             assert f"first {family} load" in outputs[-1] and "server.log" in outputs.pop()
+            with pytest.raises(RuntimeError, match="not a Z-Image transformer"):
+                run(2)  # an unsupported Z-Image file is reported right after the download
+            capsys.readouterr()
     finally:
         if "cu" in ns:
             ns["cu"].stop_server(repo_dir / "server.pid")

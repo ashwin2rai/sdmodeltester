@@ -113,6 +113,8 @@ class FamilySpec:
     # and the pipeline encodes the plain prompts itself.
     prompt_weights: bool = True
     denoiser: str = "unet"
+    # The pipeline only runs a negative-prompt pass when guidance is above this.
+    cfg_above: float = 1.0
     # Flow-matching scheduler shift (None: noise-prediction model). Any img2img starting noise
     # level is reachable with custom sigmas; the SD samplers use src/influence.py's schedules.
     flow_shift: float | None = None
@@ -128,6 +130,7 @@ _ZIMAGE = dict(
     dimension_multiple=16,
     prompt_weights=False,
     denoiser="transformer",
+    cfg_above=0.0,
 )
 
 FAMILIES: dict[str, FamilySpec] = {
@@ -436,7 +439,8 @@ def resolve_job(
     """
     req, corrections = normalize_request(req, family)
     validate_request(req, family)
-    weights = FAMILIES[family].prompt_weights
+    spec = FAMILIES[family]
+    weights = spec.prompt_weights
     images = []
     for index, seed in enumerate(resolve_seeds(req.seed, req.num_images, rng)):
         prompts = resolve_prompt_pair(req.prompt, req.negative_prompt, seed)
@@ -445,8 +449,8 @@ def resolve_job(
         images.append(ResolvedImageSpec(index, seed, *prompts))
     if not weights and any(strip_weights(t) != t for t in (req.prompt, req.negative_prompt)):
         corrections += (f"prompt weights like (text:1.2) are ignored for {family}",)
-    if req.negative_prompt.strip() and req.guidance_scale == 0:
-        corrections += ("negative prompt is ignored at CFG 0",)
+    if req.negative_prompt.strip() and req.guidance_scale <= spec.cfg_above:
+        corrections += (f"negative prompt is ignored at CFG {req.guidance_scale:g}",)
     return ResolvedGenerationJob(
         request=req, images=tuple(images), job_id=job_id, corrections=corrections
     )
@@ -1033,8 +1037,7 @@ class DiffusersBackend(_BatchedBackend):
         prompts = [spec.prompt for spec in batch]
         negatives = [spec.negative_prompt for spec in batch]
         if self.spec.prompt_weights:
-            # SD/SDXL pipelines only use negatives with CFG (guidance_scale > 1).
-            cfg = req.guidance_scale > 1
+            cfg = req.guidance_scale > self.spec.cfg_above
             embeds = encode_prompt_batch(pipe, self.spec.arch, prompts, negatives if cfg else None)
         else:  # e.g. Z-Image: Qwen3 chat-template encoding stays in the pipeline
             embeds = {"prompt": prompts, "negative_prompt": negatives}

@@ -211,13 +211,23 @@ def test_zimage_prompts_resolve_without_weights():
 
 
 @pytest.mark.parametrize(
-    ("negative_prompt", "guidance_scale", "noted"),
-    [("blurry", 0.0, True), ("", 0.0, False), ("blurry", 2.0, False)],
+    ("family", "negative_prompt", "guidance_scale", "noted"),
+    [
+        ("zimage", "blurry", 0.0, True),
+        ("zimage", "", 0.0, False),
+        ("zimage", "blurry", 0.5, False),  # Z-Image runs CFG at any guidance above 0
+        ("sd15", "blurry", 0.0, True),
+        ("sd15", "blurry", 1.0, True),  # SD/SDXL only above 1
+        ("sdxl", "blurry", 0.5, True),
+        ("sdxl", "", 1.0, False),
+        ("sdxl", "blurry", 1.5, False),
+    ],
 )
-def test_negative_prompt_note_only_without_cfg(negative_prompt, guidance_scale, noted):
-    req = zimage_request(negative_prompt=negative_prompt, guidance_scale=guidance_scale)
-    notes = resolve_job(req, family="zimage").corrections
-    assert notes == (("negative prompt is ignored at CFG 0",) if noted else ())
+def test_negative_prompt_note_only_without_cfg(family, negative_prompt, guidance_scale, noted):
+    make = zimage_request if family == "zimage" else make_request
+    req = make(negative_prompt=negative_prompt, guidance_scale=guidance_scale)
+    notes = resolve_job(req, family=family).corrections
+    assert notes == ((f"negative prompt is ignored at CFG {guidance_scale:g}",) if noted else ())
 
 
 # ---------------------------------------------------------------------------
